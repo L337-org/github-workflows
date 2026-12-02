@@ -21,10 +21,13 @@ def findings(tmp_path, line):
     f"https://{HOST}/wiki/spaces/XY/pages/123",
     f"https://{HOST}/browse/" + "XY" + "-22",
     f"https://{HOST}/jira/software/projects/XY/boards/1",
+    # Written without its scheme, as a link pasted from an address bar often is.
+    f"{HOST}/browse/" + "XY" + "-22",
+    f"{HOST}/wiki/spaces/XY/pages/123",
 ])
 def test_an_internal_link_is_reported(tmp_path, link):
     (finding,) = findings(tmp_path, f"See {link} for the decision.")
-    assert finding.startswith("notes.md:1: internal Atlassian link (https://")
+    assert finding.startswith("notes.md:1: internal Atlassian link (")
 
 
 def test_a_wiki_path_with_no_host_is_reported(tmp_path):

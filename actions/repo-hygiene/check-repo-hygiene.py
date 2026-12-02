@@ -76,23 +76,25 @@ DETAIL_DIRECTORIES = ("architecture", "schema")
 # an exception, so the search cost more than it caught.  Links into the internal site are what
 # is searched for: a URL shape nothing else has.
 #
-# Any link into the internal Atlassian site, not only a wiki one.  Review asked whether this
-# should require a /wiki/ path, since the name said "wiki link" while the pattern also matched a
-# Jira /browse/ URL.  Widened the name rather than narrowing the pattern: a Jira board URL
-# carrying no issue key - .../jira/software/projects/X/boards/1 - would otherwise slip past this
-# check, and it is exactly as much of a leak.
+# Any link into the internal site is a leak, whether a wiki page, an issue or a board, so the
+# pattern matches the host rather than one path under it.
 #
 # The URL alternative consumes the rest of the URL, so a full wiki link is reported once rather
 # than twice - the host branch and the /wiki/spaces/ branch would otherwise both match adjacent
 # non-overlapping parts of the same link. The bare /wiki/spaces/ branch then only fires on a
 # path with no host before it.
 #
+# A link written without its scheme is matched by its path instead: the host followed by one of
+# the site's own top-level paths and a slash.
+#
 # A URL shape is required, not the bare hostname.  Matching the substring flagged a routine
 # prompt whose whole purpose is forbidding such links - the guard firing on the instruction not
 # to do the thing - and so did requiring only a slash after the host, because the same prompt
 # says "an atlassian.net/wiki link".
 INTERNAL_LINK = re.compile(
-    r"(?:https?://(?:[^\s)\"'/?#]*\.)?atlassian\.net(?![A-Za-z0-9-]|\.[A-Za-z])[^\s)\"\']*)|/wiki/spaces/"
+    r"(?:https?://(?:[^\s)\"'/?#]*\.)?atlassian\.net(?![A-Za-z0-9-]|\.[A-Za-z])[^\s)\"\']*)"
+    r"|(?:[^\s)\"'/?#]*\.)?atlassian\.net/(?:wiki|browse|jira)/[^\s)\"\']*"
+    r"|/wiki/spaces/"
 )
 
 # --- CI job bounds (GB.3.5) ---------------------------------------------------------------
