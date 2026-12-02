@@ -71,29 +71,16 @@ DETAIL_DIRECTORIES = ("architecture", "schema")
 
 # --- public-repository leaks (SK.9.1) -----------------------------------------------------
 #
-# Matched by the tracker's key shape rather than one project's prefix, so a second project's
-# keys are caught too.  Letters only in the prefix, and at least two: allowing digits made an
-# earlier version match `Z0-9` inside a regex character class, and a false positive is what
-# gets a guard switched off wholesale.
-TRACKER_KEY = re.compile(r"\b[A-Z]{2,10}-\d+\b(?!\.\d)")
-
-# Same shape, not tracker keys.  Each is a real external standard, so this is a list of
-# evidenced exceptions rather than a way to quiet a genuine hit.
-NOT_A_TRACKER_KEY = re.compile(r"\b(?:ISO-\d+|RFC-\d+|SHA-\d+|UTF-\d+|AES-\d+|PEP-\d+|CVE-\d+|SMETS-\d+|FLEX-\d+|GPL-\d+|LGPL-\d+|AGPL-\d+)\b")
-
-# Same shape at the end of a longer standard's name, matched against the line up to the key's
-# end, since the key alone cannot see what comes before it: Unicode-DFS-2016, the SPDX name of
-# Unicode's data files licence, which a Debian copyright file must spell exactly.  Only that name
-# is let through, so a project whose keys start DFS-, or a key that follows "Unicode-", is still
-# reported.
-PART_OF_A_STANDARD = re.compile(r"\bUnicode-DFS-\d+$")
-
+# Tracker keys are not searched for by shape.  `ABC-123` is too common a shape outside any
+# tracker - standards, licences, product codes, vendors' error codes - and each new one needed
+# an exception, so the search cost more than it caught.  Links into the internal site are what
+# is searched for: a URL shape nothing else has.
+#
 # Any link into the internal Atlassian site, not only a wiki one.  Review asked whether this
 # should require a /wiki/ path, since the name said "wiki link" while the pattern also matched a
 # Jira /browse/ URL.  Widened the name rather than narrowing the pattern: a Jira board URL
-# carrying no issue key - .../jira/software/projects/X/boards/1 - would otherwise slip past both
-# this and the tracker-key check, and it is exactly as much of a leak.  A /browse/ link may now
-# be reported twice, once here and once as its issue key.  That redundancy is the cheaper error.
+# carrying no issue key - .../jira/software/projects/X/boards/1 - would otherwise slip past this
+# check, and it is exactly as much of a leak.
 #
 # The URL alternative consumes the rest of the URL, so a full wiki link is reported once rather
 # than twice - the host branch and the /wiki/spaces/ branch would otherwise both match adjacent
@@ -183,7 +170,7 @@ def tracked_paths(root):
     Deliberately not a filesystem walk: that would sweep in build output and a developer's own
     gitignored configuration, which may hold real credentials and is none of this check's
     business.  Text is decided by sniffing rather than by a suffix allowlist, because the files
-    most likely to carry a leaked tracker key - maintainer scripts, CODEOWNERS - have no
+    most likely to carry a leaked internal link - maintainer scripts, CODEOWNERS - have no
     extension at all.
 
     Args:
@@ -383,11 +370,11 @@ def check_the_scan_is_real(root, tracked, files):
 
 
 def check_no_internal_references(root, tracked, files):
-    """No tracker key or internal Atlassian link in a public repository (SK.9.1).
+    """No internal Atlassian link in a public repository (SK.9.1).
 
-    Both are leaks and both are dead references to anyone reading the repository, including
-    whoever reads generated release notes.  Describe the work instead; the issue carries the
-    link in the other direction.
+    A leak, and a dead reference to anyone reading the repository, including whoever reads
+    generated release notes.  Describe the work instead; the issue carries the link in the other
+    direction.  A bare tracker key is not searched for: see the note above ``INTERNAL_LINK``.
 
     Args:
         root (pathlib.Path): repository root.
@@ -411,12 +398,6 @@ def check_no_internal_references(root, tracked, files):
         except OSError as exc:
             raise CannotEvaluate(f"{relative} could not be read: {exc}") from exc
         for number, line in enumerate(text.splitlines(), 1):
-            for match in TRACKER_KEY.finditer(line):
-                span = match.group(0)
-                if not NOT_A_TRACKER_KEY.search(span) and not PART_OF_A_STANDARD.search(
-                    line[: match.end()]
-                ):
-                    findings.append(f"{relative}:{number}: tracker key {span}")
             for match in INTERNAL_LINK.finditer(line):
                 findings.append(f"{relative}:{number}: internal Atlassian link ({match.group(0)[:48]})")
     return findings
