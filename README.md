@@ -354,13 +354,26 @@ Each release also gets its full tag, such as `v2.0.0`, which never moves.
   to the same commit:
 
   ```bash
+  scripts/move-major-tag.sh
+  ```
+
+  It fetches the tags and takes the latest release, the highest version, so only that release's
+  major tag moves.  It checks that the release is published and not a draft, says what it will
+  move or create, and pushes only on `y`.  It tags with `git tag -f` as below, with the message
+  `Move v2 to v2.0.1`, so your git config applies: with `tag.gpgsign` set the tag is signed.  A
+  release of an older major version, such as a fix to `v1` after `v2` exists, moves its major
+  tag only when named, as in `scripts/move-major-tag.sh v1.3.2`.  It fails rather than guess on
+  a tag that is neither a release (`v2.0.1`) nor a major tag (`v2`).  It needs `gh`, signed in.
+  By hand, the same is:
+
+  ```bash
   git fetch origin --tags
   git tag -f v2 v2.0.1
   git push -f origin refs/tags/v2
   ```
 
-  Every caller runs the new code from its next run.  Tag only commits that are on `main`: the
-  ruleset cannot check that.
+  Every caller runs the new code from its next run.  Tag only commits that are on `main`: neither
+  the ruleset nor the script checks that.
 - **A breaking change is a new major version.**  Anything that would make an unchanged caller
   stop working or behave differently - a new required input, a removed one, a renamed secret -
   is released as `v3.0.0` with a new `v3` tag, and `v2` stays where it is.  Each repository then
@@ -374,9 +387,10 @@ moves the major tag.  This repository's own CI runs the action-pins action from 
 review, lints every workflow and action with actionlint, runs the Slack workflows' and the Claude
 review's posting steps against stand-ins for `curl` and `gh`, the action-pins check over
 sample references, apt-install's retries against stand-ins for apt, and the release actions
-against a fake release (`tests/`), runs
-apt-install itself on a runner, and reviews each pull request with the pull request's own version
-of the Claude review, so a change to the review reviews itself.  The hygiene check does not run
+against a fake release, and the release script against a real git origin and a stand-in for
+`gh` (`tests/`), lints `scripts/` with shellcheck, runs apt-install itself on a runner, and
+reviews each pull request with the pull request's own version of the Claude review, so a change
+to the review reviews itself.  The hygiene check does not run
 on this repository: it expects the instruction layer and detail layer of a product repository,
 which this one does not have.
 
