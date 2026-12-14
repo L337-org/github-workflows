@@ -8,10 +8,9 @@ the releases live on GitHub.  Its answers copy gh 2.107.0's, observed against th
 a tag with no release prints `release not found` on stderr and exits 1.  A release is a file in
 STUB_DIR/releases holding its isDraft value.
 
-Whoever releases here has tag.gpgSign set, so a `git tag` of theirs makes a signed annotated tag.
-The tests give git a config file that does the same, signing with a throwaway SSH key, so what
-the script tags is what the release manager's git would make of it.  The tests' own release tags
-are lightweight, as GitHub makes a release's tag.
+The tests give git a config file modelling a releaser with tag.gpgSign set, signing with a
+throwaway SSH key, so a `git tag` makes a signed annotated tag.  The tests' own release tags are
+lightweight, as GitHub makes a release's tag.
 """
 
 import os
@@ -98,15 +97,15 @@ class Repo:
         self.git("commit", "-q", "--allow-empty", "-m", "change")
         return self.git("rev-parse", "HEAD")
 
-    def release(self, tag, draft=False, annotated=False):
+    def release(self, tag, draft=False):
         """Tags HEAD, pushes it, and publishes a release for it (or a draft)."""
-        self.tag(tag, annotated=annotated)
+        self.tag(tag)
         (self.stub / "releases" / tag).write_text("true\n" if draft else "false\n")
 
-    def tag(self, tag, annotated=False, at="HEAD"):
-        """Tags and pushes: signed and annotated, as a release manager's would be, or lightweight."""
+    def tag(self, tag, annotated=False):
+        """Tags HEAD and pushes it: signed and annotated, as a releaser's would be, or lightweight."""
         extra = ["-m", tag] if annotated else ["--no-sign"]
-        self.git("tag", *extra, tag, at)
+        self.git("tag", *extra, tag)
         self.git("push", "-q", "origin", f"refs/tags/{tag}")
 
     def origin_commit(self, tag):
@@ -355,7 +354,6 @@ def test_a_moved_major_tag_is_fetched_over_the_stale_local_one(repo):
     assert repo.git("rev-parse", "v2^{commit}") == new
 
 
-
 def test_a_tag_that_cannot_be_signed_is_not_pushed(repo):
     old = repo.commit()
     repo.release("v2.0.0")
@@ -371,3 +369,14 @@ def test_a_tag_that_cannot_be_signed_is_not_pushed(repo):
     assert "could not tag v2 at v2.0.1 locally; nothing was pushed" in result.stderr
     assert repo.origin_commit("v2") == old
     assert repo.git("rev-parse", "v2^{commit}") == old
+
+
+def test_help_prints_the_whole_header():
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--help"], capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("Moves this repository's major-version tag")
+    assert result.stdout.rstrip().endswith("Needs git, and gh signed in to read the repository's releases.")
+    assert "set -euo pipefail" not in result.stdout

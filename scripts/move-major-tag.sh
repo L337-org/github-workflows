@@ -5,11 +5,11 @@
 #
 # Usage: scripts/move-major-tag.sh [<release-tag>]
 #
-# With no tag, it fetches origin's tags and uses the latest release, the highest vN.N or vN.N.N,
-# so only that release's major tag is moved; any other is moved only by naming its release.  It
-# fails on a tag that is not vN.N or vN.N.N, on a release that is not published, and on anything
-# it does not recognise, rather than guessing: the manual steps are in the README.  It asks
-# before pushing, and pushes only on y.
+# With no tag, it fetches origin's tags and uses the latest release among the tags it then has,
+# local ones included: the highest vN.N or vN.N.N.  So only that release's major tag is moved;
+# any other is moved only by naming its release.  It fails on a tag that is not vN.N or vN.N.N,
+# on a release that is not published, and on anything it does not recognise, rather than
+# guessing: the manual steps are in the README.  It asks before pushing, and pushes only on y.
 #
 # Needs git, and gh signed in to read the repository's releases.
 
@@ -25,7 +25,7 @@ die() {
 }
 
 usage() {
-  sed -n '3,14s/^# \{0,1\}//p' "$0"
+  sed -n '/^# Moves/,/^# Needs/s/^# \{0,1\}//p' "$0"
 }
 
 # The commit a tag points at, peeled through an annotated tag, or nothing if there is no such tag.
@@ -119,7 +119,7 @@ main() {
   fi
 
   # Tagged as the README's manual steps tag it, `git tag -f`, so the user's git config applies:
-  # with tag.gpgSign set, as it is for whoever releases here, the tag is annotated and signed.
+  # with tag.gpgSign set, the tag is annotated and signed.
   # The message is given so that git does not open an editor.
   git tag --force -m "Move $major to $tag" "$major" "$tag" >/dev/null \
     || die "could not tag $major at $tag locally; nothing was pushed"
