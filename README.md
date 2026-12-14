@@ -358,8 +358,8 @@ Each release also gets its full tag, such as `v2.0.0`, which never moves.
   ```
 
   It fetches the tags and takes the latest release, the highest version among the tags it then
-  has, local ones included, so only that release's major tag moves.  It checks that the release is published and not a draft, says what it will
-  move or create, and pushes only on `y`.  It tags with `git tag -f` as below, with the message
+  has, local ones included, so only that release's major tag moves.  It checks that the release
+  is published and not a draft, says what it will move or create, and pushes only on `y`.  It tags with `git tag -f` as below, with the message
   `Move v2 to v2.0.1`, so your git config applies: with `tag.gpgsign` set the tag is signed.  A
   release of an older major version, such as a fix to `v1` after `v2` exists, moves its major
   tag only when named, as in `scripts/move-major-tag.sh v1.3.2`.  It fails rather than guess on
