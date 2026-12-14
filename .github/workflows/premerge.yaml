@@ -55,6 +55,28 @@ jobs:
         # is always Markdown backticks in a printf format, which is the intent.
         run: uvx --from actionlint-py==1.7.12.25 actionlint -ignore 'SC2016'
 
+  shellcheck:
+    # actionlint runs shellcheck only over workflow `run:` blocks, not over scripts kept as files.
+    runs-on: [ubuntu-latest]
+    name: shellcheck
+    timeout-minutes: 5
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # The tools' versions are pinned in this file, not in a requirements or project file,
+          # so the cache is keyed on it: a changed pin starts a new cache.  Each job installs
+          # different tools, so each has a cache of its own; with one key between them, the
+          # first to save would keep the other's tools out of it.
+          cache-dependency-glob: .github/workflows/premerge.yaml
+          cache-suffix: ${{ github.job }}
+
+      - name: Scripts lint clean
+        run: uvx --from shellcheck-py==0.11.0.1 shellcheck scripts/*.sh
+
   shared-behaviour:
     # What the Slack workflows do on a refusal, a fork or a draft cannot be made to happen from a
     # pull request here, the action-pins check needs references this repository does not
