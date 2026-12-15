@@ -189,7 +189,7 @@ def test_a_pre_release_tag_whose_release_cannot_be_read_fails_saying_so(stubs):
 
 
 def test_a_full_release_marked_pre_release_is_not_refused(stubs):
-    # A tag with no stage is not checked against the flag above 0.x, as before stages existed.
+    # A tag with no stage is not checked against the flag above 0.x.
     result, calls = preflight(stubs, STUB_PRERELEASE="true")
     assert result.returncode == 0, result.stderr
     assert calls == []

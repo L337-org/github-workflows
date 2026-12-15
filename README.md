@@ -82,10 +82,13 @@ jobs:
         id: version
         run: echo "version=$(scripts/version)" >>"$GITHUB_OUTPUT"
       - uses: L337-org/github-workflows/actions/release-preflight@v2
+        id: preflight
         with:
           version: ${{ steps.version.outputs.version }}
       - name: Build
-        run: scripts/build-deb
+        env:
+          DEB_VERSION: ${{ steps.preflight.outputs.debian-version }}
+        run: scripts/build-deb --version "$DEB_VERSION"
       - uses: L337-org/github-workflows/actions/release-attach@v2
         with:
           files: dist/*.deb
@@ -126,8 +129,8 @@ jobs:
 
   Each sorts alpha before beta before rc before the final release.  A Debian version needs the
   `~`: `8.0.0rc1` sorts after `8.0.0`, so an install of it would never upgrade to the final
-  release.  Read them with an `id:` on the preflight step, as in
-  `${{ steps.preflight.outputs.debian-version }}`.
+  release.  The example above builds with `debian-version`; a build that read the version file
+  instead would give a pre-release the final release's version.
 - **A file already on the release is replaced.**  Preflight lets through only releases that
   should be built, so a file of the same name means an earlier run of this release failed after
   attaching it, and this run is recovering: one identical to the build is left as it is, and
@@ -160,10 +163,11 @@ inputs are at the top of `.github/workflows/claude-review.yaml`.
   the first, so a rewrite does not resurrect a declined finding.  The comments are capped at
   60,000 characters, oldest dropped first, and the prompt says when that happened.
 - **The base branch's rules.**  The review action restores the instruction files it reads at
-  startup, `CLAUDE.md`, `AGENTS.md` and `.claude/` among them, from the base branch, and keeps
-  the pull request's versions under `.claude-pr/`, so a pull request cannot rewrite the rules
-  its own review follows.  The files they route to elsewhere in the tree are not restored.  The
-  prompt tells the reviewer, so it does not take the restored files for uncommitted changes.
+  startup from the base branch, and keeps the pull request's versions under `.claude-pr/`, so a
+  pull request cannot rewrite the rules its own review follows.  The prompt tells the reviewer,
+  so it does not take the restored files for uncommitted changes.  Which files, and where the
+  copies go, is the action's `SENSITIVE_PATHS` in `src/github/operations/restore-config.ts`:
+  check it, and the prompt, when bumping the action's pin.
 - **A bound on automatic rounds.**  The caller says, with `push-triggered`, whether a push
   started the run.  After `max-auto-reviews` push-triggered reviews (default 10) since the last
   full review, a push posts one notice that automatic reviews are paused and then stays quiet.

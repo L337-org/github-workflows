@@ -6,11 +6,12 @@ name: 'Claude review'
 # Claude reads and returns a verdict; it never writes to GitHub.  It gets read-only tools, and
 # its review comes back as structured output that a later step posts.  That keeps the posting
 # token out of a session whose input - the diff, and the files on the PR branch - the PR author
-# controls.  The review action restores the instruction files it reads at startup, CLAUDE.md,
-# AGENTS.md and .claude/ among them, from the base branch, and keeps the PR's versions under
-# .claude-pr/, so a PR cannot rewrite the rules its own review follows; the files they route to
-# elsewhere in the tree are not restored, and are the PR's.  The prompt tells the reviewer so,
-# because otherwise it takes the restored files for uncommitted changes to the checkout.
+# controls.  The review action restores the instruction files it reads at startup from the base
+# branch, and keeps the PR's versions under .claude-pr/, so a PR cannot rewrite the rules its own
+# review follows; files they route to elsewhere in the tree are not restored, and are the PR's.
+# The prompt tells the reviewer so, because otherwise it takes the restored files for uncommitted
+# changes to the checkout.  The list is the action's SENSITIVE_PATHS, in
+# src/github/operations/restore-config.ts: check it, and the prompt, when bumping the pin below.
 #
 # Two depths.  A PR with no earlier review from this workflow gets a full review of everything
 # it changes, at high effort, with no turn cap, so that pre-existing problems surface once.  A
