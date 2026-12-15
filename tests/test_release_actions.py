@@ -7,8 +7,9 @@ a step, with `-e` and `pipefail`, with the environment GitHub would give it.  Th
 download reads it, and a listing applies the action's own jq to it as JSON.  The upload renames
 as GitHub was seen to, a ~ to a full stop, and replies with the asset, as GitHub does;
 `STUB_SERVED_NAME` stands for a renaming not yet seen, and `STUB_UPLOAD_REPLY` for an odd
-reply.  What this cannot test: the GitHub expressions that fill the environment, and GitHub
-itself.
+reply.  The dispatch steps get a `curl` of their own, standing for GitHub's API, and how the
+token step is wired is checked in the action file, since it runs another action.  What this
+cannot test: the GitHub expressions that fill the environment, and GitHub itself.
 """
 
 import os
@@ -102,7 +103,7 @@ def script(relative, name=None):
     return found["run"]
 
 
-def run(relative, stubs, **env):
+def run(relative, stubs, step=None, **env):
     full = {
         "PATH": f"{stubs}:{os.environ['PATH']}",
         "STUB_DIR": str(stubs),
@@ -114,7 +115,7 @@ def run(relative, stubs, **env):
         **{k: str(v) for k, v in env.items()},
     }
     result = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script(relative)],
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script(relative, step)],
         env=full, capture_output=True, text=True, timeout=30, cwd=stubs,
     )
     calls = (stubs / "calls").read_text().splitlines() if (stubs / "calls").exists() else []
@@ -291,6 +292,7 @@ def test_a_release_that_cannot_be_read_fails_saying_so(stubs):
 
 
 ATTACH = "actions/release-attach/action.yml"
+ATTACH_STEP = "Attach each file, then check the release serves it as built"
 
 
 def built(stubs, name, content):
@@ -299,7 +301,7 @@ def built(stubs, name, content):
 
 
 def attach(stubs, files, **env):
-    return run(ATTACH, stubs, FILES=files, RELEASE_ID="7", **env)
+    return run(ATTACH, stubs, ATTACH_STEP, FILES=files, RELEASE_ID="7", **env)
 
 
 def served(stubs):
@@ -435,7 +437,7 @@ def test_a_reply_naming_no_asset_fails_saying_what_github_said(stubs):
 )
 def test_attach_refuses_what_it_cannot_do(stubs, files, release, message):
     built(stubs, "x.deb", b"x")
-    result, _ = run(ATTACH, stubs, FILES=files, RELEASE_ID=release)
+    result, _ = run(ATTACH, stubs, ATTACH_STEP, FILES=files, RELEASE_ID=release)
     assert result.returncode == 1
     assert message in result.stderr
 
@@ -496,3 +498,222 @@ def test_a_labelled_file_is_not_mistaken_for_another_by_its_served_name(stubs):
     result, calls = attach(stubs, "x.deb", STUB_CURL_FAIL='{"message":"already_exists"}')
     assert result.returncode == 1
     assert "gh api --method DELETE repos/L337-org/thing/releases/assets/5" not in calls
+
+
+# The dispatch: the inputs are checked by the attach step, before anything is attached.
+
+DISPATCH = {
+    "DISPATCH_REPOSITORY": "L337-org/apt",
+    "DISPATCH_WORKFLOW": "aggregate.yaml",
+    "DISPATCH_APP_ID": "123",
+    "DISPATCH_KEY_GIVEN": "true",
+}
+
+
+def step_outputs(stubs):
+    path = stubs / "output"
+    return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.exists() else {}
+
+
+def test_with_no_dispatch_inputs_the_files_are_attached_and_nothing_else_is_prepared(stubs):
+    built(stubs, "x.deb", b"x")
+    result, _ = attach(stubs, "x.deb", DISPATCH_KEY_GIVEN="false")
+    assert result.returncode == 0, result.stderr
+    assert served(stubs) == {"x.deb": b"x"}
+    assert "dispatch-owner" not in step_outputs(stubs)
+
+
+def test_with_every_dispatch_input_the_target_is_split_for_the_token(stubs):
+    built(stubs, "x.deb", b"x")
+    result, _ = attach(stubs, "x.deb", **DISPATCH)
+    assert result.returncode == 0, result.stderr
+    assert served(stubs) == {"x.deb": b"x"}
+    assert step_outputs(stubs) == {"dispatch-owner": "L337-org", "dispatch-name": "apt"}
+
+
+@pytest.mark.parametrize("empty, named", [
+    ("DISPATCH_REPOSITORY", "dispatch-repository"),
+    ("DISPATCH_WORKFLOW", "dispatch-workflow"),
+    ("DISPATCH_APP_ID", "dispatch-app-id"),
+    ("DISPATCH_KEY_GIVEN", "dispatch-private-key"),
+])
+def test_a_dispatch_input_left_empty_attaches_nothing_and_is_named(stubs, empty, named):
+    built(stubs, "x.deb", b"x")
+    env = {**DISPATCH, empty: "false" if empty == "DISPATCH_KEY_GIVEN" else ""}
+    result, calls = attach(stubs, "x.deb", **env)
+    assert result.returncode == 1
+    assert f"together, and {named} is empty, so nothing is attached" in result.stderr
+    assert calls == []
+
+
+def test_every_empty_dispatch_input_is_named_at_once(stubs):
+    built(stubs, "x.deb", b"x")
+    result, _ = attach(stubs, "x.deb", DISPATCH_REPOSITORY="L337-org/apt", DISPATCH_KEY_GIVEN="false")
+    assert "dispatch-workflow, dispatch-app-id, dispatch-private-key is empty" in result.stderr
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("DISPATCH_REPOSITORY", "apt", "dispatch-repository apt is not owner/name"),
+    ("DISPATCH_REPOSITORY", "L337-org/apt/x", "is not owner/name"),
+    ("DISPATCH_REPOSITORY", "L337-org/a pt", "is not owner/name"),
+    ("DISPATCH_WORKFLOW", "aggregate", "dispatch-workflow aggregate is not a workflow file name"),
+    ("DISPATCH_WORKFLOW", "../x.yaml", "is not a workflow file name"),
+    ("DISPATCH_WORKFLOW", "a/b.yml", "is not a workflow file name"),
+])
+def test_a_malformed_dispatch_target_attaches_nothing(stubs, field, value, message):
+    built(stubs, "x.deb", b"x")
+    result, calls = attach(stubs, "x.deb", **{**DISPATCH, field: value})
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert calls == []
+
+
+# The dispatch itself, against a curl standing for GitHub's API.
+
+API = textwrap.dedent("""\
+    #!/usr/bin/env bash
+    url="${@: -1}"
+    method=GET
+    while [ $# -gt 1 ]; do
+      case "$1" in
+        --request) method="$2"; shift ;;
+        --data) echo "$2" > "$STUB_DIR/api.body"; shift ;;
+        --output) out="$2"; shift ;;
+        -H) echo "$2" >> "$STUB_DIR/api.headers"; shift ;;
+      esac
+      shift
+    done
+    echo "$method $url" >> "$STUB_DIR/calls"
+    case "$method $url" in
+      "GET https://api.github.com/repos/"*)
+        if [ -n "${STUB_REPO_FAIL:-}" ]; then printf '%s' "$STUB_REPO_FAIL" > "$out"; echo "curl: (22) 404" >&2; exit 22; fi
+        reply='{"default_branch": "main"}'
+        [ -z "${STUB_REPO_REPLY+set}" ] || reply="$STUB_REPO_REPLY"
+        printf '%s' "$reply" > "$out"; printf 200 ;;
+      "POST https://api.github.com/repos/"*/dispatches)
+        if [ -n "${STUB_DISPATCH_FAIL:-}" ]; then printf '%s' "$STUB_DISPATCH_FAIL" > "$out"; echo "curl: (22) 403" >&2; exit 22; fi
+        reply='{"workflow_run_id": 9, "html_url": "https://github.com/L337-org/apt/actions/runs/9"}'
+        [ -z "${STUB_DISPATCH_REPLY+set}" ] || reply="$STUB_DISPATCH_REPLY"
+        printf '%s' "$reply" > "$out"
+        printf '%s' "${STUB_DISPATCH_STATUS:-200}" ;;
+      "DELETE https://api.github.com/installation/token")
+        if [ -n "${STUB_REVOKE_FAIL:-}" ]; then echo "curl: (22) $STUB_REVOKE_FAIL" >&2; exit 22; fi ;;
+      *) echo "unexpected curl: $method $url" >&2; exit 2 ;;
+    esac
+""")
+
+START = "Start the workflow in the dispatch repository"
+REVOKE = "Revoke the dispatch token"
+
+
+@pytest.fixture
+def api(stubs):
+    path = stubs / "curl"
+    path.write_text(API)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return stubs
+
+
+def start(api, **env):
+    base = {"DISPATCH_REPOSITORY": "L337-org/apt", "DISPATCH_WORKFLOW": "aggregate.yaml", "DISPATCH_TOKEN": "minted"}
+    return run(ATTACH, api, START, **{**base, **env})
+
+
+def test_the_workflow_is_started_on_the_default_branch_and_the_run_named(api):
+    result, calls = start(api)
+    assert result.returncode == 0, result.stderr
+    assert calls == [
+        "GET https://api.github.com/repos/L337-org/apt",
+        "POST https://api.github.com/repos/L337-org/apt/actions/workflows/aggregate.yaml/dispatches",
+    ]
+    assert (api / "api.body").read_text().strip() == '{"ref":"main"}'
+    assert "Authorization: Bearer minted" in (api / "api.headers").read_text()
+    assert "started aggregate.yaml on main in L337-org/apt: https://github.com/L337-org/apt/actions/runs/9" in result.stdout
+
+
+def test_a_default_branch_other_than_main_is_the_one_started_on(api):
+    result, _ = start(api, STUB_REPO_REPLY='{"default_branch": "trunk"}')
+    assert result.returncode == 0, result.stderr
+    assert (api / "api.body").read_text().strip() == '{"ref":"trunk"}'
+
+
+def test_a_reply_naming_no_run_is_still_a_start(api):
+    result, _ = start(api, STUB_DISPATCH_REPLY="", STUB_DISPATCH_STATUS="204")
+    assert result.returncode == 0, result.stderr
+    assert "GitHub accepted the start of aggregate.yaml on main in L337-org/apt (HTTP 204) without naming the run" in result.stdout
+
+
+def test_a_refused_dispatch_fails_with_githubs_answer_and_what_to_do(api):
+    result, _ = start(api, STUB_DISPATCH_FAIL='{"message": "Resource not accessible by integration"}')
+    assert result.returncode == 1
+    assert "starting aggregate.yaml on main in L337-org/apt failed" in result.stderr
+    assert "Resource not accessible by integration" in result.stderr
+    assert "the release's files are attached and checked; re-run this job to try again" in result.stderr
+    assert "the App is not installed on L337-org/apt or lacks actions: write" in result.stderr
+
+
+def test_a_target_that_cannot_be_read_is_not_dispatched_to(api):
+    result, calls = start(api, STUB_REPO_FAIL='{"message": "Not Found"}')
+    assert result.returncode == 1
+    assert "reading L337-org/apt to find its default branch failed" in result.stderr
+    assert "Not Found" in result.stderr
+    assert not any(call.startswith("POST") for call in calls)
+
+
+def test_a_reply_naming_no_default_branch_is_not_dispatched_on(api):
+    result, calls = start(api, STUB_REPO_REPLY="{}")
+    assert result.returncode == 1
+    assert "names no default branch" in result.stderr
+    assert not any(call.startswith("POST") for call in calls)
+
+
+def test_the_token_is_revoked(api):
+    result, calls = run(ATTACH, api, REVOKE, DISPATCH_TOKEN="minted")
+    assert result.returncode == 0, result.stderr
+    assert calls == ["DELETE https://api.github.com/installation/token"]
+    assert "Authorization: Bearer minted" in (api / "api.headers").read_text()
+
+
+def test_a_failed_revocation_is_warned_about_not_failed_on(api):
+    result, _ = run(ATTACH, api, REVOKE, DISPATCH_TOKEN="minted", STUB_REVOKE_FAIL="500")
+    assert result.returncode == 0, result.stderr
+    assert "::warning::release-attach: revoking the dispatch token failed" in result.stdout
+
+
+# The token step runs another action, so its wiring is read from the action file.
+
+def steps_by_name():
+    document = yaml.safe_load((ROOT / ATTACH).read_text())
+    return {step["name"]: step for step in document["runs"]["steps"]}
+
+
+def test_the_token_is_minted_for_the_target_alone_with_actions_write_alone():
+    steps = steps_by_name()
+    token = steps["Mint a token that can start the workflow in the dispatch repository"]
+    assert token["uses"].startswith("actions/create-github-app-token@")
+    assert token["with"] == {
+        "client-id": "${{ inputs.dispatch-app-id }}",
+        "private-key": "${{ inputs.dispatch-private-key }}",
+        "owner": "${{ steps.attach.outputs.dispatch-owner }}",
+        "repositories": "${{ steps.attach.outputs.dispatch-name }}",
+        "permission-actions": "write",
+        "skip-token-revoke": True,
+    }
+    assert steps[ATTACH_STEP]["id"] == "attach"
+    assert steps[START]["env"]["DISPATCH_TOKEN"] == f"${{{{ steps.{token['id']}.outputs.token }}}}"
+    assert steps[REVOKE]["env"]["DISPATCH_TOKEN"] == f"${{{{ steps.{token['id']}.outputs.token }}}}"
+
+
+def test_the_dispatch_runs_only_when_asked_for_and_the_revocation_whatever_happened():
+    steps = steps_by_name()
+    asked = "inputs.dispatch-repository != ''"
+    assert steps["Mint a token that can start the workflow in the dispatch repository"]["if"] == asked
+    assert steps[START]["if"] == asked
+    assert steps[REVOKE]["if"] == "always() && steps.dispatch-token.outputs.token != ''"
+    assert "if" not in steps[ATTACH_STEP]
+
+
+def test_the_private_key_reaches_only_the_token_step():
+    text = (ROOT / ATTACH).read_text()
+    assert text.count("inputs.dispatch-private-key }}") == 1
+    assert "DISPATCH_KEY_GIVEN: ${{ inputs.dispatch-private-key != '' }}" in text
