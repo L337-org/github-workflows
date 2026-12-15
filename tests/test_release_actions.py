@@ -4,7 +4,8 @@ Each step's script is read out of its action or workflow file and run under bash
 runs a step, with `-e` and `pipefail`, with the environment GitHub would give it.  The
 stand-ins for `gh` and `curl` share a fake release on disk - `assets` lists each asset as
 `ID NAME STATE`, and `asset-ID` holds its bytes - so an upload adds to it, a delete takes from
-it, and a download reads it.  What this cannot test: the GitHub expressions that fill the
+it, and a download reads it.  The upload renames as GitHub was seen to, a ~ to a full stop, and
+replies with the asset, as GitHub does; `STUB_SERVED_NAME` stands for a renaming not yet seen, and `STUB_UPLOAD_REPLY` for an odd reply.  What this cannot test: the GitHub expressions that fill the
 environment, and GitHub itself.
 """
 
@@ -51,6 +52,7 @@ CURL = textwrap.dedent("""\
     done
     encoded="${url##*name=}"
     name="$(printf '%b' "${encoded//%/\\\\x}")"
+    name="${STUB_SERVED_NAME:-${name//\~/.}}"
     echo "upload $encoded" >> "$STUB_DIR/calls"
     if [ -n "${STUB_CURL_FAIL:-}" ]; then
       printf '%s' "$STUB_CURL_FAIL" > "$out"
@@ -61,7 +63,11 @@ CURL = textwrap.dedent("""\
     echo "$id" > "$STUB_DIR/next-id"
     echo "$id $name uploaded" >> "$STUB_DIR/assets"
     if [ -n "${STUB_CORRUPT:-}" ]; then echo corrupt > "$STUB_DIR/asset-$id"; else cp "$data" "$STUB_DIR/asset-$id"; fi
-    echo '{}' > "$out"
+    if [ -n "${STUB_UPLOAD_REPLY:-}" ]; then
+      printf '%s' "$STUB_UPLOAD_REPLY" > "$out"
+    else
+      jq -n --argjson id "$id" --arg name "$name" '{id: $id, name: $name, state: "uploaded"}' > "$out"
+    fi
 """)
 
 
@@ -375,6 +381,44 @@ def test_a_release_serving_something_else_fails(stubs):
     assert "release 7 serves a x.deb that differs from the one built" in result.stderr
 
 
+def test_a_name_github_renames_is_found_checked_and_found_again_on_a_re_run(stubs):
+    built(stubs, "x_1.0~rc1_all.deb", b"x")
+    result, _ = attach(stubs, "x_1.0~rc1_all.deb")
+    assert result.returncode == 0, result.stderr
+    assert served(stubs) == {"x_1.0.rc1_all.deb": b"x"}
+    assert "release-attach: x_1.0~rc1_all.deb (served as x_1.0.rc1_all.deb) served as built" in result.stdout
+    assert "::warning::" not in result.stdout
+    result, calls = attach(stubs, "x_1.0~rc1_all.deb")
+    assert result.returncode == 0, result.stderr
+    assert "x_1.0~rc1_all.deb (served as x_1.0.rc1_all.deb) is already attached and identical; left as it is" in result.stdout
+    assert calls.count("upload x_1.0~rc1_all.deb") == 1
+
+
+def test_a_renaming_not_predicted_is_checked_and_warned_about(stubs):
+    built(stubs, "x+1.deb", b"x")
+    result, _ = attach(stubs, "x+1.deb", STUB_SERVED_NAME="x.1.deb")
+    assert result.returncode == 0, result.stderr
+    assert "::warning::release-attach: GitHub serves x+1.deb as x.1.deb, not x+1.deb" in result.stdout
+    assert "release-attach: x+1.deb (served as x.1.deb) served as built" in result.stdout
+
+
+def test_two_files_github_would_serve_under_one_name_attach_nothing(stubs):
+    built(stubs, "x_1.0~rc1.deb", b"a")
+    built(stubs, "x_1.0.rc1.deb", b"b")
+    result, calls = attach(stubs, "x_1.0~rc1.deb x_1.0.rc1.deb")
+    assert result.returncode == 1
+    assert "two files would both be served as x_1.0.rc1.deb, so nothing is attached" in result.stderr
+    assert calls == []
+
+
+def test_a_reply_naming_no_asset_fails_saying_what_github_said(stubs):
+    built(stubs, "x.deb", b"x")
+    result, _ = attach(stubs, "x.deb", STUB_UPLOAD_REPLY='{"oops":1}')
+    assert result.returncode == 1
+    assert 'GitHub accepted x.deb for release 7 but its reply names no asset' in result.stderr
+    assert '{"oops":1}' in result.stderr
+
+
 @pytest.mark.parametrize(
     "files, release, message",
     [(" \n", "7", "the files input names no file"), ("x.deb", "", "no release to attach to")],
@@ -390,3 +434,13 @@ def test_a_cancelled_release_fails_naming_the_job(stubs):
     result, _ = run(".github/workflows/release-cancelled.yaml", stubs, JOB="build-and-release")
     assert result.returncode == 1
     assert "The build-and-release job ended as cancelled" in result.stderr
+
+
+def test_a_file_missing_after_upload_fails_listing_what_the_release_serves(stubs):
+    built(stubs, "x.deb", b"x")
+    result, _ = attach(stubs, "x.deb", STUB_UPLOAD_REPLY='{"name":"z.deb"}')
+    assert result.returncode == 1
+    assert (
+        "release 7 does not serve x.deb (served as z.deb) after attaching it; it serves: x.deb (uploaded)"
+        in result.stderr
+    )
