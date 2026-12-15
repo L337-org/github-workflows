@@ -1,6 +1,6 @@
-"""Behaviour of the Claude review's posting step, and what the review session is offered.
+"""Behaviour of the Claude review's gate and posting step, and what the review session is offered.
 
-The step's script is read out of the workflow file and run under bash with the environment
+Each step's script is read out of the workflow file and run under bash with the environment
 GitHub would give it, against a stand-in for `gh` that keeps the comment it was asked to post.
 So what is tested is the script that ships, not a copy of it.  What this cannot test: the GitHub
 expressions that fill the environment, and the review session itself.
@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import stat
 import subprocess
 import textwrap
@@ -202,3 +203,108 @@ def test_push_triggered_incomplete_reviews_count_towards_the_bound(tmp_path):
 def test_an_incomplete_review_ends_with_its_own_marker(stubs):
     _, comment = post(stubs, {"verdict": "approve", "complete": False, "review": "Half."})
     assert comment.rstrip().endswith("<!-- claude-review incomplete trigger=other -->")
+
+
+# The gate.  `gh pr view` answers with the pull request in $STUB_PR, `gh api` with the branch's
+# latest push in $STUB_PUSH, both as tab-separated text, as their `--jq` would; `gh pr comment`
+# keeps the reply it was asked to post.
+GH_GATE = textwrap.dedent("""\
+    #!/usr/bin/env bash
+    case "$1 $2" in
+      "pr view") printf '%s\\n' "$STUB_PR" ;;
+      "pr comment") shift 2
+        while [ $# -gt 0 ]; do
+          [ "$1" = --body ] && printf '%s' "$2" > "$STUB_DIR/reply.md"
+          shift
+        done ;;
+      api*) printf '%s\\n' "$STUB_PUSH" ;;
+      *) exit 1 ;;
+    esac
+""")
+
+# The gate compares times with GNU `date -d`, which a runner has and macOS lacks; this hands it to
+# GNU date wherever that is installed, so the test runs the step as it ships.
+GNU_DATE = shutil.which("gdate") or shutil.which("date")
+
+
+def gate_step():
+    document = yaml.safe_load(WORKFLOW.read_text())
+    (step,) = document["jobs"]["gate"]["steps"]
+    return step
+
+
+def gate(tmp_path, event, author_bot, actor="maintainer",
+         push=f"2026-12-01T10:00:00Z\t{HEAD}"):
+    gh = tmp_path / "gh"
+    gh.write_text(GH_GATE)
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    date = tmp_path / "date"
+    date.write_text(f'#!/usr/bin/env bash\nexec {shlex.quote(GNU_DATE)} "$@"\n')
+    date.chmod(date.stat().st_mode | stat.S_IXUSR)
+    output = tmp_path / "output"
+    output.write_text("")
+    author = "dependabot[bot]" if author_bot else "maintainer"
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "STUB_DIR": str(tmp_path),
+        "STUB_PR": "\t".join(["false", "true" if author_bot else "false", author,
+                              "dependabot/github_actions/actions", HEAD]),
+        # By default pushed before the comment, and of the head.
+        "STUB_PUSH": push,
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_REPOSITORY": "L337-org/example",
+        "HAS_TOKEN": "true",
+        "ACTOR": actor,
+        "EVENT": event,
+        "GH_TOKEN": "unused",
+        "PR": "7",
+        "COMMENT_AT": "2026-12-01T11:00:00Z" if event == "issue_comment" else "",
+    }
+    result = subprocess.run(["bash", "-c", gate_step()["run"]], env=env, capture_output=True,
+                            text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    reply = tmp_path / "reply.md"
+    return outputs, result.stdout, reply.read_text() if reply.exists() else None
+
+
+def test_a_bot_pull_request_is_not_reviewed_when_a_person_pushes_to_it(tmp_path):
+    outputs, stdout, reply = gate(tmp_path, "pull_request", author_bot=True)
+    assert outputs == {"run": "false"}
+    assert "opened by the bot dependabot[bot]" in stdout
+    assert "Comment `/claude-review` to ask for a review." in stdout
+    assert reply is None
+
+
+def test_a_bot_pull_request_is_reviewed_when_a_person_asks_by_comment(tmp_path):
+    outputs, _, reply = gate(tmp_path, "issue_comment", author_bot=True)
+    assert outputs == {"run": "true", "head": HEAD}
+    assert reply is None
+
+
+def test_a_run_a_bot_started_is_skipped_whoever_opened_the_pull_request(tmp_path):
+    outputs, stdout, _ = gate(tmp_path, "pull_request", author_bot=False,
+                              actor="dependabot[bot]")
+    assert outputs == {"run": "false"}
+    assert "dependabot[bot] is a bot" in stdout
+    assert "Comment `/claude-review` to ask for a review." in stdout
+
+
+def test_a_person_s_pull_request_is_reviewed_on_a_push(tmp_path):
+    outputs, _, _ = gate(tmp_path, "pull_request", author_bot=False)
+    assert outputs == {"run": "true", "head": HEAD}
+
+
+# The comment is at 11:00.  A request on a bot pull request gets the same head check as any other.
+@pytest.mark.parametrize("push,because", [
+    (f"2026-12-01T11:00:00Z\t{HEAD}", "at or after the request"),
+    (f"2026-12-01T12:00:00Z\t{HEAD}", "at or after the request"),
+    (f"2026-12-01T10:00:00Z\t{'d' * 40}", "not of the head"),
+])
+def test_a_request_on_a_bot_pull_request_is_refused_if_the_head_may_postdate_it(
+        tmp_path, push, because):
+    outputs, stdout, reply = gate(tmp_path, "issue_comment", author_bot=True, push=push)
+    assert outputs == {"run": "false"}
+    assert because in stdout
+    assert reply.startswith("Claude review: refused, because ")
+    assert reply.endswith("Ask again to review the current head.")
