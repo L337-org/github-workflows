@@ -166,23 +166,25 @@ start the puller's workflow itself once the files are attached and checked:
           dispatch-private-key: ${{ secrets.APT_PUBLISH_PRIVATE_KEY }}
 ```
 
-- **The credential cannot publish.**  It is a GitHub App installed only on the target, with
-  the single repository permission *Actions: read and write*.  Each run mints a token from its
-  key for the target alone and `actions: write` alone, uses it, and revokes it.  That token can
+- **The credential must not be able to publish.**  Each run mints a token from the App's key
+  for the target alone and `actions: write` alone, uses it, and revokes it.  That token can
   start, cancel or disable the target's workflows and delete their runs, but cannot push, so
-  what is published is still decided by the target.  A leaked key can stop publishing, not
-  change it.
+  what is published is still decided by the target.  The key itself is bounded only by the App:
+  it must be installed only on the target and granted only *Actions: read and write*, and the
+  target's dispatchable workflows must take no inputs that change what they publish.  Then a
+  leaked key can stop publishing, not change it.
 - **All four inputs or none.**  A repository that passes none keeps the plain attach.  One that
   passes only some, as when a secret is not shared with it and reads as empty, fails before
   anything is attached, naming what is missing.
 - **On the target's default branch**, read from GitHub rather than assumed.  The workflow needs
-  a `workflow_dispatch` trigger.  GitHub's reply names the run it started, and the step logs its
+  a `workflow_dispatch` trigger.  The step asks GitHub to name the run it started, and logs its
   link.
 - **A failed start fails the run, after the files are attached.**  The error carries GitHub's
-  answer.  Re-running the job finds the files identical, leaves them, and tries again; the
-  target's schedule still publishes the release if nobody does.
-- **Adding a repository** is two steps: share the App's two organisation secrets with it, and
-  pass the inputs above in its release workflow.  The App itself does not change.
+  answer.  The remedy is starting the workflow by hand.  Re-running the job tries again too,
+  but a job that also builds builds again, and a build that is not byte-for-byte reproducible
+  replaces the attached files.
+- **Adding a repository** takes the App's ID and key as secrets it can read, and the inputs
+  above in its release workflow.
 - **Rotating the key**: generate a new private key in the App's settings, replace the
   `..._PRIVATE_KEY` secret's value, then delete the old key there.
 

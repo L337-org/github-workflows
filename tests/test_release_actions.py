@@ -12,6 +12,7 @@ token step is wired is checked in the action file, since it runs another action.
 cannot test: the GitHub expressions that fill the environment, and GitHub itself.
 """
 
+import json
 import os
 import pathlib
 import stat
@@ -592,10 +593,16 @@ API = textwrap.dedent("""\
         printf '%s' "$reply" > "$out"; printf 200 ;;
       "POST https://api.github.com/repos/"*/dispatches)
         if [ -n "${STUB_DISPATCH_FAIL:-}" ]; then printf '%s' "$STUB_DISPATCH_FAIL" > "$out"; echo "curl: (22) 403" >&2; exit 22; fi
-        reply='{"workflow_run_id": 9, "html_url": "https://github.com/L337-org/apt/actions/runs/9"}'
+        # As GitHub's 2022-11-28 API does: the run is named only when the request asks.
+        if jq -e '.return_run_details == true' "$STUB_DIR/api.body" >/dev/null; then
+          reply='{"workflow_run_id": 9, "html_url": "https://github.com/L337-org/apt/actions/runs/9"}'
+          status=200
+        else
+          reply="" status=204
+        fi
         [ -z "${STUB_DISPATCH_REPLY+set}" ] || reply="$STUB_DISPATCH_REPLY"
         printf '%s' "$reply" > "$out"
-        printf '%s' "${STUB_DISPATCH_STATUS:-200}" ;;
+        printf '%s' "${STUB_DISPATCH_STATUS:-$status}" ;;
       "DELETE https://api.github.com/installation/token")
         if [ -n "${STUB_REVOKE_FAIL:-}" ]; then echo "curl: (22) $STUB_REVOKE_FAIL" >&2; exit 22; fi ;;
       *) echo "unexpected curl: $method $url" >&2; exit 2 ;;
@@ -626,15 +633,17 @@ def test_the_workflow_is_started_on_the_default_branch_and_the_run_named(api):
         "GET https://api.github.com/repos/L337-org/apt",
         "POST https://api.github.com/repos/L337-org/apt/actions/workflows/aggregate.yaml/dispatches",
     ]
-    assert (api / "api.body").read_text().strip() == '{"ref":"main"}'
-    assert "Authorization: Bearer minted" in (api / "api.headers").read_text()
+    assert (api / "api.body").read_text().strip() == '{"ref":"main","return_run_details":true}'
+    headers = (api / "api.headers").read_text()
+    assert "Authorization: Bearer minted" in headers
+    assert "X-GitHub-Api-Version: 2022-11-28" in headers
     assert "started aggregate.yaml on main in L337-org/apt: https://github.com/L337-org/apt/actions/runs/9" in result.stdout
 
 
 def test_a_default_branch_other_than_main_is_the_one_started_on(api):
     result, _ = start(api, STUB_REPO_REPLY='{"default_branch": "trunk"}')
     assert result.returncode == 0, result.stderr
-    assert (api / "api.body").read_text().strip() == '{"ref":"trunk"}'
+    assert json.loads((api / "api.body").read_text())["ref"] == "trunk"
 
 
 def test_a_reply_naming_no_run_is_still_a_start(api):
@@ -648,7 +657,7 @@ def test_a_refused_dispatch_fails_with_githubs_answer_and_what_to_do(api):
     assert result.returncode == 1
     assert "starting aggregate.yaml on main in L337-org/apt failed" in result.stderr
     assert "Resource not accessible by integration" in result.stderr
-    assert "the release's files are attached and checked; re-run this job to try again" in result.stderr
+    assert "the release's files are attached and checked, so start aggregate.yaml in L337-org/apt by hand" in result.stderr
     assert "the App is not installed on L337-org/apt or lacks actions: write" in result.stderr
 
 

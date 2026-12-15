@@ -257,13 +257,16 @@ runs:
         DISPATCH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
       run: |
         reply="$RUNNER_TEMP/release-attach-dispatch.json"
-        # The files are attached by now, so every failure says so: re-running the job finds
-        # them identical, leaves them, and tries the dispatch again.
-        after="the release's files are attached and checked; re-run this job to try again, or start $DISPATCH_WORKFLOW in $DISPATCH_REPOSITORY by hand, and otherwise its schedule publishes it"
+        # The files are attached by now, so every failure says so, and points at starting the
+        # workflow by hand: a re-run of a job that also builds replaces the attached files
+        # unless the build is byte-for-byte reproducible.
+        after="the release's files are attached and checked, so start $DISPATCH_WORKFLOW in $DISPATCH_REPOSITORY by hand; re-running this job also works, but replaces the files unless the build is reproducible"
+        # The API version is pinned, because what the dispatch replies with depends on it.
         api() {
           curl --fail-with-body --silent --show-error --max-time 60 \
             -H "Authorization: Bearer $DISPATCH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
             --output "$reply" --write-out '%{http_code}' "$@"
         }
         # The workflow runs on the target's default branch, read rather than assumed.
@@ -276,12 +279,12 @@ runs:
           echo "::error::release-attach: GitHub's reply for $DISPATCH_REPOSITORY names no default branch, so $DISPATCH_WORKFLOW was not started; it said: $(cat "$reply" 2>/dev/null); $after" >&2
           exit 1
         fi
-        if ! status="$(api --request POST --data "$(jq -cn --arg ref "$branch" '{ref: $ref}')" \
+        if ! status="$(api --request POST --data "$(jq -cn --arg ref "$branch" '{ref: $ref, return_run_details: true}')" \
           "https://api.github.com/repos/$DISPATCH_REPOSITORY/actions/workflows/$DISPATCH_WORKFLOW/dispatches")"; then
           echo "::error::release-attach: starting $DISPATCH_WORKFLOW on $branch in $DISPATCH_REPOSITORY failed; GitHub said: $(cat "$reply" 2>/dev/null); $after.  A 403 or 404 can mean the App is not installed on $DISPATCH_REPOSITORY or lacks actions: write" >&2
           exit 1
         fi
-        # GitHub documents a reply naming the run it started; an older 204 names none.
+        # return_run_details asks for a 200 naming the run; a 204 without it is still a start.
         run_url="$(jq -r '.html_url // empty' "$reply" 2>/dev/null || true)"
         if [ -n "$run_url" ]; then
           echo "release-attach: started $DISPATCH_WORKFLOW on $branch in $DISPATCH_REPOSITORY: $run_url"
