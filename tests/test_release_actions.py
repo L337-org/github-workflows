@@ -5,7 +5,8 @@ runs a step, with `-e` and `pipefail`, with the environment GitHub would give it
 stand-ins for `gh` and `curl` share a fake release on disk - `assets` lists each asset as
 `ID NAME STATE`, and `asset-ID` holds its bytes - so an upload adds to it, a delete takes from
 it, and a download reads it.  The upload renames as GitHub was seen to, a ~ to a full stop, and
-replies with the asset, as GitHub does; `STUB_SERVED_NAME` stands for a renaming not yet seen, and `STUB_UPLOAD_REPLY` for an odd reply.  What this cannot test: the GitHub expressions that fill the
+replies with the asset, as GitHub does; `STUB_SERVED_NAME` stands for a renaming not yet seen,
+and `STUB_UPLOAD_REPLY` for an odd reply.  What this cannot test: the GitHub expressions that fill the
 environment, and GitHub itself.
 """
 
@@ -52,7 +53,7 @@ CURL = textwrap.dedent("""\
     done
     encoded="${url##*name=}"
     name="$(printf '%b' "${encoded//%/\\\\x}")"
-    name="${STUB_SERVED_NAME:-${name//\~/.}}"
+    name="${STUB_SERVED_NAME:-${name//\\~/.}}"
     echo "upload $encoded" >> "$STUB_DIR/calls"
     if [ -n "${STUB_CURL_FAIL:-}" ]; then
       printf '%s' "$STUB_CURL_FAIL" > "$out"

@@ -79,8 +79,9 @@ runs:
         described() {
           if [ "$1" = "$2" ]; then printf '%s' "$1"; else printf '%s (served as %s)' "$1" "$2"; fi
         }
-        # Two files GitHub would serve under one name would replace each other, so neither is
-        # attached.
+        # Two files expected to be served under one name would replace each other, so neither is
+        # attached.  A collision only through a renaming served_as does not know of is found by
+        # GitHub refusing the second upload, with the first already attached.
         predicted=()
         for file in "${files[@]}"; do
           name="$(basename "$file")"
@@ -116,9 +117,9 @@ runs:
                 served[i]="$expected"
                 continue
               fi
-              echo "::warning::release-attach: $name is already attached and differs from this build, so an earlier run of this release attached a different build; replacing it"
+              echo "::warning::release-attach: $(described "$name" "$expected") is already attached and differs from this build, so an earlier run of this release attached a different build; replacing it"
             else
-              echo "::warning::release-attach: $name is already on the release as an upload that never finished ($state), left by an earlier run; replacing it"
+              echo "::warning::release-attach: $(described "$name" "$expected") is already on the release as an upload that never finished ($state), left by an earlier run; replacing it"
             fi
             gh api --method DELETE "repos/$REPO/releases/assets/$id" >/dev/null
           fi

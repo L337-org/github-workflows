@@ -141,7 +141,7 @@ jobs:
   attached as `x_8.0.0.rc1_all.deb`.  A package's version is in the package, not its file name, so
   apt is unaffected.  The check reads the name GitHub reports for each upload, so it holds for any
   renaming; finding the file an earlier run left relies on the renamings seen so far, and one
-  GitHub makes that is not among them is warned about.  Two files GitHub would serve under one
+  GitHub makes that is not among them is warned about.  Two files expected to be served under one
   name are refused before either is attached.
 - **`files:` takes whitespace-separated paths**, and a shell glob in it is expanded by the
   step's shell, so `dist/*.deb` works.  Every file must exist before any is attached.
