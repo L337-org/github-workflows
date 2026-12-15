@@ -9,7 +9,7 @@ without a pull request in each.  See [Versions and releases](#versions-and-relea
 | `actions/repo-hygiene` | Composite action: the conventions every repository shares - no internal references, every CI job bounded, every failed run reported, every Slack post given a channel, the instruction layer intact, the detail layer routed. | a step, after `actions/checkout` |
 | `actions/action-pins` | Composite action: every `uses:` names a 40-hex commit SHA, or a version tag of this repository. | a step, after `actions/checkout` |
 | `actions/release-preflight` | Composite action: fails a release that is not this organisation's, whose tag is not the declared version, or that should be marked pre-release and is not; outputs the version as Debian and Python write it. | a step, first in a workflow triggered by `release` |
-| `actions/release-attach` | Composite action: attaches built files to the release, replacing any an earlier failed run left, then checks the release serves each as built. | a step, with `files:` |
+| `actions/release-attach` | Composite action: attaches built files to the release, replacing any an earlier failed run left, then checks the release serves each as built, and can then start a workflow in a repository that pulls releases. | a step, with `files:` |
 | `.github/workflows/release-cancelled.yaml` | Reusable workflow: fails the run when a release workflow's job was cancelled, as its timeout does, so the release reports. | a job with `uses:`, after the release's last job |
 | `actions/apt-install` | Composite action: installs packages from the runner image's apt sources, with the downloaded files cached and checked against the signed index, and each apt call bounded and retried. | a step, with `packages:` |
 | `.github/workflows/claude-review.yaml` | Reusable workflow: a code review by Claude, full on the first round and a delta of the new commits after that. | a job with `uses:` |
@@ -149,6 +149,44 @@ jobs:
 - **A cancelled job fails the run.**  A job killed by its `timeout-minutes` ends as cancelled,
   which raises no failure notification, so `release-cancelled` turns it into a failure.  Use it
   only where nothing supersedes a run, as in a release workflow with no `concurrency` group.
+
+### Starting a pulling repository's workflow
+
+A package repository that pulls releases, such as `L337-org/apt`, publishes one at its next
+scheduled run, and GitHub runs schedules late or not at all under load.  `release-attach` can
+start the puller's workflow itself once the files are attached and checked:
+
+```yaml
+      - uses: L337-org/github-workflows/actions/release-attach@v2
+        with:
+          files: dist/*.deb
+          dispatch-repository: L337-org/apt
+          dispatch-workflow: aggregate.yaml
+          dispatch-app-id: ${{ secrets.APT_PUBLISH_APP_ID }}
+          dispatch-private-key: ${{ secrets.APT_PUBLISH_PRIVATE_KEY }}
+```
+
+- **The credential must not be able to publish.**  Each run mints a token from the App's key
+  for the target alone and `actions: write` alone, uses it, and revokes it.  That token can
+  start, cancel or disable the target's workflows and delete their runs, but cannot push, so
+  what is published is still decided by the target.  The key itself is bounded only by the App:
+  it must be installed only on the target and granted only *Actions: read and write*, and the
+  target's dispatchable workflows must take no inputs that change what they publish.  Then a
+  leaked key can stop publishing, not change it.
+- **All four inputs or none.**  A repository that passes none keeps the plain attach.  One that
+  passes only some, as when a secret is not shared with it and reads as empty, fails before
+  anything is attached, naming what is missing.
+- **On the target's default branch**, read from GitHub rather than assumed.  The workflow needs
+  a `workflow_dispatch` trigger.  The step asks GitHub to name the run it started, and logs its
+  link.
+- **A failed start fails the run, after the files are attached.**  The error carries GitHub's
+  answer.  The remedy is starting the workflow by hand.  Re-running the job tries again too,
+  but a job that also builds builds again, and a build that is not byte-for-byte reproducible
+  replaces the attached files.
+- **Adding a repository** takes the App's ID and key as secrets it can read, and the inputs
+  above in its release workflow.
+- **Rotating the key**: generate a new private key in the App's settings, replace the
+  `..._PRIVATE_KEY` secret's value, then delete the old key there.
 
 ## The Claude review
 
