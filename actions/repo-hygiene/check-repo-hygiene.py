@@ -883,13 +883,12 @@ def check_the_detail_layer_routing(root, tracked, files):
 
 # check_nothing_cites_a_pointer_as_content is deliberately NOT here.
 #
-# send-to-influx has that check, scoped to its shipped module and its packaging directory,
-# because an exit-code table was once cited in both after it had moved into AGENTS.md. It does
-# not generalise: "shipped" has no repository-independent meaning, and a version scoped to
-# every tracked file flagged fourteen legitimate mentions across the four repositories - a
-# CONTRIBUTING.md explaining the pointer arrangement, a .mcpbignore excluding the pointer from a
-# bundle, a settings.json naming a path. An over-broad guard is one someone eventually switches
-# off wholesale, which costs more than it ever caught (SU.7.2), so it stays product-specific.
+# A repository with a shipped module can scope that check to the module and its packaging
+# directory. It does not generalise: "shipped" has no repository-independent meaning, and a
+# version scoped to every tracked file flags legitimate mentions - a CONTRIBUTING.md explaining
+# the pointer arrangement, a .mcpbignore excluding the pointer from a bundle, a settings.json
+# naming a path. An over-broad guard is one someone eventually switches off wholesale, which
+# costs more than it ever caught (SU.7.2), so it stays product-specific.
 
 
 CHECKS = (
