@@ -233,7 +233,8 @@ def gate_step():
     return step
 
 
-def gate(tmp_path, event, author_bot, actor="maintainer"):
+def gate(tmp_path, event, author_bot, actor="maintainer",
+         push=f"2026-12-01T10:00:00Z\t{HEAD}"):
     gh = tmp_path / "gh"
     gh.write_text(GH_GATE)
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
@@ -248,8 +249,8 @@ def gate(tmp_path, event, author_bot, actor="maintainer"):
         "STUB_DIR": str(tmp_path),
         "STUB_PR": "\t".join(["false", "true" if author_bot else "false", author,
                               "dependabot/github_actions/actions", HEAD]),
-        # Pushed before the comment, and of the head.
-        "STUB_PUSH": f"2026-12-01T10:00:00Z\t{HEAD}",
+        # By default pushed before the comment, and of the head.
+        "STUB_PUSH": push,
         "GITHUB_OUTPUT": str(output),
         "GITHUB_REPOSITORY": "L337-org/example",
         "HAS_TOKEN": "true",
@@ -286,8 +287,24 @@ def test_a_run_a_bot_started_is_skipped_whoever_opened_the_pull_request(tmp_path
                               actor="dependabot[bot]")
     assert outputs == {"run": "false"}
     assert "dependabot[bot] is a bot" in stdout
+    assert "Comment `/claude-review` to ask for a review." in stdout
 
 
 def test_a_person_s_pull_request_is_reviewed_on_a_push(tmp_path):
     outputs, _, _ = gate(tmp_path, "pull_request", author_bot=False)
     assert outputs == {"run": "true", "head": HEAD}
+
+
+# The comment is at 11:00.  A request on a bot pull request gets the same head check as any other.
+@pytest.mark.parametrize("push,because", [
+    (f"2026-12-01T11:00:00Z\t{HEAD}", "at or after the request"),
+    (f"2026-12-01T12:00:00Z\t{HEAD}", "at or after the request"),
+    (f"2026-12-01T10:00:00Z\t{'d' * 40}", "not of the head"),
+])
+def test_a_request_on_a_bot_pull_request_is_refused_if_the_head_may_postdate_it(
+        tmp_path, push, because):
+    outputs, stdout, reply = gate(tmp_path, "issue_comment", author_bot=True, push=push)
+    assert outputs == {"run": "false"}
+    assert because in stdout
+    assert reply.startswith("Claude review: refused, because ")
+    assert reply.endswith("Ask again to review the current head.")

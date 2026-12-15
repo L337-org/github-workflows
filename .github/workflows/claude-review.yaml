@@ -66,14 +66,19 @@ jobs:
     # person pushing a fix to one starts a run that carries the token, and the review is then
     # spent on a pull request nobody asked to have reviewed.  A request by comment is the
     # exception: someone asked, so it is honoured on a bot pull request like any other, under the
-    # same head-predates-the-request check below.  The review action checks only the actor, which
-    # for a comment is the person who wrote it.
+    # same head-predates-the-request check below.
     # The skip is reported as a notice rather than passed over in silence, so a missing token
     # in a repository that should have one is visible.
     #
     # A fork pull request is refused even when a maintainer asks by comment, by decision: that
     # run carries the token while the reviewed text is written by someone with no access, who
     # could steer the verdict.  A refused request gets a reply so it does not look ignored.
+    # A bot pull request asked for by comment is not held to that, because the line is drawn at
+    # what the outside author can change: a fork author can rewrite anything on the branch,
+    # including the instruction files the review is told to read, while a dependency bot changes
+    # only manifests, lock files and anything vendored.  Vendored code is text written outside
+    # the repository, so a request on a pull request that carries it reviews that text under the
+    # token; that is accepted, since the verdict is advisory and the review cannot write.
     #
     # A request by comment is honoured only for the head that was there when it was made.  The
     # run starts after the comment, so without this a push in between would put code the
@@ -116,7 +121,7 @@ jobs:
             echo "::notice::Review skipped: no CLAUDE_CODE_OAUTH_TOKEN reached this run.  GitHub withholds secrets from Dependabot and fork pull requests; elsewhere, check the secret is set and passed by the caller."
             echo "run=false" >> "$GITHUB_OUTPUT"
           elif [[ "$ACTOR" == *'[bot]' ]]; then
-            echo "::notice::Review skipped: $ACTOR is a bot, and bot pull requests are reviewed by hand."
+            echo "::notice::Review skipped: $ACTOR is a bot, and a run a bot starts is not reviewed automatically.  Comment \`/claude-review\` to ask for a review."
             echo "run=false" >> "$GITHUB_OUTPUT"
           elif [ "$author_bot" = true ] && [ "$EVENT" != issue_comment ]; then
             echo "::notice::Review skipped: pull request #$PR was opened by the bot $author, so it is not reviewed automatically, whoever starts the run.  Comment \`/claude-review\` to ask for a review."
