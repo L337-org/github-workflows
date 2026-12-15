@@ -140,9 +140,10 @@ jobs:
 - **GitHub may rename a file.**  It serves a `~` as a full stop, so `x_8.0.0~rc1_all.deb` is
   attached as `x_8.0.0.rc1_all.deb`.  A package's version is in the package, not its file name, so
   apt is unaffected.  The check reads the name GitHub reports for each upload, so it holds for any
-  renaming; finding the file an earlier run left relies on the renamings seen so far, and one
-  GitHub makes that is not among them is warned about.  Two files expected to be served under one
-  name are refused before either is attached.
+  renaming.  Each file is labelled with its built name, which the release page shows in place of
+  the served one, and a re-run finds an earlier run's file by that label.  The renamings seen so
+  far are also predicted, so that two files expected to be served under one name are refused
+  before either is attached; one GitHub makes that is not among them is warned about.
 - **`files:` takes whitespace-separated paths**, and a shell glob in it is expanded by the
   step's shell, so `dist/*.deb` works.  Every file must exist before any is attached.
 - **A cancelled job fails the run.**  A job killed by its `timeout-minutes` ends as cancelled,

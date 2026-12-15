@@ -15,9 +15,11 @@ description: 'Attach built files to the release that started the run, replacing 
 #
 # GitHub renames some characters in an asset's name, and documents only that it does: a Debian
 # pre-release such as x_1.0~rc1_all.deb is served as x_1.0.rc1_all.deb.  The check reads the name
-# GitHub reports for each upload, so it holds whatever the rule.  Finding the file an earlier run
-# left needs the name before uploading, so that is predicted from the renamings seen so far, and
-# a prediction GitHub contradicts is warned about, naming both, so the rule can be extended.
+# GitHub reports for each upload, so it holds whatever the rule.  Each file is uploaded with its
+# built name as its label, which GitHub keeps as given and shows in place of the served name, so
+# an earlier run's file is found by its label.  One without a label, from before labels were set,
+# is found by the name served_as predicts from the renamings seen so far.  A prediction GitHub
+# contradicts is warned about, naming both, because the collision check relies on it.
 inputs:
   files:
     description: 'The files to attach, separated by any whitespace; each may be a glob, such as dist/*.deb.  Each is attached under its own name, which cannot hold whitespace, and which GitHub may change: a ~ is served as a full stop.'
@@ -95,7 +97,7 @@ runs:
         done
 
         list() {
-          gh api "repos/$REPO/releases/$RELEASE_ID/assets" --paginate --jq '.[] | "\(.id) \(.name) \(.state)"'
+          gh api "repos/$REPO/releases/$RELEASE_ID/assets" --paginate --jq '.[] | "\(.id) \(.name) \(.state) \(.label // "")"'
         }
         fetch() {
           gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$1" >"$2"
@@ -107,19 +109,23 @@ runs:
           file="${files[$i]}"
           name="$(basename "$file")"
           expected="${predicted[$i]}"
-          id="" state=""
-          read -r id _ state <<<"$(awk -v n="$expected" '$2 == n' <<<"$assets")" || true
+          id="" found="" state=""
+          # By label first: it is the built name whatever GitHub did to the served one.
+          read -r id found state _ <<<"$(awk -v l="$name" '$4 == l' <<<"$assets")" || true
+          if [ -z "${id:-}" ]; then
+            read -r id found state _ <<<"$(awk -v n="$expected" '$2 == n && $4 == ""' <<<"$assets")" || true
+          fi
           if [ -n "${id:-}" ]; then
             if [ "$state" = uploaded ]; then
               fetch "$id" "$RUNNER_TEMP/release-attach-existing"
               if cmp -s "$file" "$RUNNER_TEMP/release-attach-existing"; then
-                echo "release-attach: $(described "$name" "$expected") is already attached and identical; left as it is"
-                served[i]="$expected"
+                echo "release-attach: $(described "$name" "$found") is already attached and identical; left as it is"
+                served[i]="$found"
                 continue
               fi
-              echo "::warning::release-attach: $(described "$name" "$expected") is already attached and differs from this build, so an earlier run of this release attached a different build; replacing it"
+              echo "::warning::release-attach: $(described "$name" "$found") is already attached and differs from this build, so an earlier run of this release attached a different build; replacing it"
             else
-              echo "::warning::release-attach: $(described "$name" "$expected") is already on the release as an upload that never finished ($state), left by an earlier run; replacing it"
+              echo "::warning::release-attach: $(described "$name" "$found") is already on the release as an upload that never finished ($state), left by an earlier run; replacing it"
             fi
             gh api --method DELETE "repos/$REPO/releases/assets/$id" >/dev/null
           fi
@@ -136,7 +142,7 @@ runs:
             -H "Content-Type: $type" \
             --data-binary "@$file" \
             --output "$RUNNER_TEMP/release-attach-upload.json" \
-            "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$encoded"; then
+            "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$encoded&label=$encoded"; then
             echo "::error::release-attach: uploading $name to release $RELEASE_ID failed; GitHub said: $(cat "$RUNNER_TEMP/release-attach-upload.json" 2>/dev/null)" >&2
             exit 1
           fi
@@ -146,7 +152,7 @@ runs:
             exit 1
           fi
           if [ "${served[$i]}" != "$expected" ]; then
-            echo "::warning::release-attach: GitHub serves $name as ${served[$i]}, not $expected as served_as in release-attach predicts, so a re-run of this release will not find it and GitHub will refuse the second upload; add the renaming to served_as"
+            echo "::warning::release-attach: GitHub serves $name as ${served[$i]}, not $expected as served_as in release-attach predicts, so the check that no two files collide on one name did not cover it; add the renaming to served_as"
           fi
           echo "release-attach: $(described "$name" "${served[$i]}") attached, sha256 $(sha256sum <"$file" | cut -d' ' -f1)"
         done
@@ -156,7 +162,7 @@ runs:
           file="${files[$i]}"
           name="$(basename "$file")"
           id="" state=""
-          read -r id _ state <<<"$(awk -v n="${served[$i]}" '$2 == n' <<<"$assets")" || true
+          read -r id _ state _ <<<"$(awk -v n="${served[$i]}" '$2 == n' <<<"$assets")" || true
           if [ -z "${id:-}" ] || [ "$state" != uploaded ]; then
             echo "::error::release-attach: release $RELEASE_ID does not serve $(described "$name" "${served[$i]}") after attaching it; it serves: $(awk '{printf "%s%s (%s)", sep, $2, $3; sep=", "}' <<<"$assets")" >&2
             exit 1
