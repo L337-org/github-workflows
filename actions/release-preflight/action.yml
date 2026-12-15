@@ -1,5 +1,5 @@
 name: 'Release preflight'
-description: 'Fail a release that is not this organisation''s, whose tag does not name the version the repository declares, or whose major version is 0 and that is not marked pre-release.'
+description: 'Fail a release that is not this organisation''s, whose tag does not name the version the repository declares, or that should be marked pre-release and is not; output the version in the forms the packaging needs.'
 
 # Run first in a workflow triggered by `release: published`, so nothing is built for a release
 # that should not have been published.
@@ -12,10 +12,18 @@ description: 'Fail a release that is not this organisation''s, whose tag does no
 #   which it uses.  The default is v, what new repositories use; one with bare tags passes an
 #   empty string.  GitHub documents a default only for an input not given, so that an input
 #   given as empty overrides it is held by this repository's input-defaults premerge job.
+# - A tag may add a stage to the declared version, as in v8.0.0-rc1: -alpha<N>, -beta<N> or
+#   -rc<N>, N a whole number from 1.  The version file keeps the final version, so the final
+#   release can be published from the commit the pre-release tested.  Such a release must be
+#   marked pre-release, so that it reaches only those who opted in to pre-releases.
 # - A major version of 0 is always for trying out, so its release must be marked pre-release,
-#   which keeps it off anything a user might install from by accident.  Read from the release
-#   now, not from the event, because a re-run replays the original event: ticking the flag and
-#   re-running is then enough.
+#   which keeps it off anything a user might install from by accident.
+# - The pre-release flag is read from the release when the step runs, not from the event,
+#   because a re-run replays the original event: ticking the flag and re-running is then
+#   enough.
+# - The outputs give the version as Debian and Python order it, so that no repository maps the
+#   stage its own way.  A Debian version needs ~ before the stage, because 8.0.0rc1 sorts after
+#   8.0.0 and ~ sorts before everything, the end of the version included.
 inputs:
   version:
     description: 'The version the repository declares, as it writes it, such as 1.2.3 or 6.2.'
@@ -29,10 +37,25 @@ inputs:
     required: false
     default: ${{ github.token }}
 
+outputs:
+  stage:
+    description: 'The stage the tag names: alpha, beta or rc, or empty for a tag with no stage.'
+    value: ${{ steps.check.outputs.stage }}
+  stage-number:
+    description: 'The number after the stage, as in 1 for v8.0.0-rc1, or empty for a tag with no stage.'
+    value: ${{ steps.check.outputs.stage-number }}
+  debian-version:
+    description: 'The version for a Debian package: 8.0.0~rc1 for v8.0.0-rc1, and the declared version for a tag with no stage.'
+    value: ${{ steps.check.outputs.debian-version }}
+  pep440-version:
+    description: 'The version for a Python package, as PEP 440 writes it: 8.0.0rc1 for v8.0.0-rc1, 8.0.0a1 for -alpha1, 8.0.0b1 for -beta1, and the declared version for a tag with no stage.'
+    value: ${{ steps.check.outputs.pep440-version }}
+
 runs:
   using: composite
   steps:
     - name: The release is this organisation's, and its tag names the declared version
+      id: check
       shell: bash
       env:
         EVENT: ${{ github.event_name }}
@@ -56,18 +79,46 @@ runs:
           echo "::error::release-preflight: the version input is empty, so the tag '$TAG' cannot be checked against it; pass the version the repository declares" >&2
           exit 1
         fi
+        stage=
+        number=
         if [ "$TAG" != "$PREFIX$VERSION" ]; then
-          echo "::error::release-preflight: the release's tag is '$TAG', but the repository declares $VERSION, so the tag must be '$PREFIX$VERSION'" >&2
-          exit 1
+          # Quoted, so that the prefix and version are matched as text, never as a pattern.
+          suffix=
+          case "$TAG" in "$PREFIX$VERSION"-*) suffix="${TAG#"$PREFIX$VERSION"-}" ;; esac
+          if [[ "$suffix" =~ ^(alpha|beta|rc)([1-9][0-9]*)$ ]]; then
+            stage="${BASH_REMATCH[1]}"
+            number="${BASH_REMATCH[2]}"
+          else
+            echo "::error::release-preflight: the release's tag is '$TAG', but the repository declares $VERSION, so the tag must be '$PREFIX$VERSION', or for a pre-release '$PREFIX$VERSION-' followed by alpha, beta or rc and a number from 1, as in '$PREFIX$VERSION-rc1'" >&2
+            exit 1
+          fi
         fi
-        if [ "${VERSION%%.*}" = 0 ]; then
+        if [ -n "$stage" ] || [ "${VERSION%%.*}" = 0 ]; then
           if ! prerelease="$(gh api "repos/$REPO/releases/$RELEASE_ID" --jq .prerelease)"; then
             echo "::error::release-preflight: could not read release $RELEASE_ID of $REPO to see whether it is marked pre-release; gh's error is above" >&2
             exit 1
           fi
           if [ "$prerelease" != true ]; then
-            echo "::error::release-preflight: $VERSION has a major version of 0, so its release must be marked as a pre-release; edit release $RELEASE_ID, tick pre-release, and re-run this workflow" >&2
+            if [ -n "$stage" ]; then
+              echo "::error::release-preflight: the tag '$TAG' names a pre-release, $stage $number of $VERSION, so its release must be marked as a pre-release; edit release $RELEASE_ID, tick pre-release, and re-run this workflow" >&2
+            else
+              echo "::error::release-preflight: $VERSION has a major version of 0, so its release must be marked as a pre-release; edit release $RELEASE_ID, tick pre-release, and re-run this workflow" >&2
+            fi
             exit 1
           fi
         fi
-        echo "release-preflight: releasing $VERSION, tagged $TAG, from $GITHUB_SHA"
+        if [ -n "$stage" ]; then
+          debian="$VERSION~$stage$number"
+          case "$stage" in alpha) pep440="${VERSION}a$number" ;; beta) pep440="${VERSION}b$number" ;; rc) pep440="${VERSION}rc$number" ;; esac
+          echo "release-preflight: releasing $VERSION $stage $number, as $debian for Debian and $pep440 for Python, tagged $TAG, from $GITHUB_SHA"
+        else
+          debian="$VERSION"
+          pep440="$VERSION"
+          echo "release-preflight: releasing $VERSION, tagged $TAG, from $GITHUB_SHA"
+        fi
+        {
+          echo "stage=$stage"
+          echo "stage-number=$number"
+          echo "debian-version=$debian"
+          echo "pep440-version=$pep440"
+        } >>"$GITHUB_OUTPUT"
