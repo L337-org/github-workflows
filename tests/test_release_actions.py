@@ -1,11 +1,14 @@
 """Behaviour of the release preflight and attach actions, and the cancelled-release workflow.
 
-Each step's script is read out of its action or workflow file and run under bash as GitHub
-runs a step, with `-e` and `pipefail`, with the environment GitHub would give it.  The
-stand-ins for `gh` and `curl` share a fake release on disk - `assets` lists each asset as
-`ID NAME STATE`, and `asset-ID` holds its bytes - so an upload adds to it, a delete takes from
-it, and a download reads it.  What this cannot test: the GitHub expressions that fill the
-environment, and GitHub itself.
+Each step's script is read out of its action or workflow file and run under bash as GitHub runs
+a step, with `-e` and `pipefail`, with the environment GitHub would give it.  The stand-ins for
+`gh` and `curl` share a fake release on disk - `assets` lists each asset as `ID NAME STATE
+[LABEL]`, and `asset-ID` holds its bytes - so an upload adds to it, a delete takes from it, a
+download reads it, and a listing applies the action's own jq to it as JSON.  The upload renames
+as GitHub was seen to, a ~ to a full stop, and replies with the asset, as GitHub does;
+`STUB_SERVED_NAME` stands for a renaming not yet seen, and `STUB_UPLOAD_REPLY` for an odd
+reply.  What this cannot test: the GitHub expressions that fill the environment, and GitHub
+itself.
 """
 
 import os
@@ -33,7 +36,12 @@ GH = textwrap.dedent("""\
         awk -v id="$id" '$1 != id' "$STUB_DIR/assets" > "$STUB_DIR/assets.new"
         mv "$STUB_DIR/assets.new" "$STUB_DIR/assets" ;;
       *"application/octet-stream"*) cat "$STUB_DIR/asset-${last##*/}" ;;
-      *"/assets --paginate"*) cat "$STUB_DIR/assets" ;;
+      *"/assets --paginate"*)
+        # The action's own --jq, applied to the fake release as GitHub's JSON, so what it
+        # selects is tested; an asset uploaded without a label has a null one, as on GitHub.
+        filter="${args[-1]}"
+        jq -Rn '[inputs | select(length > 0) | split(" ") | {id: (.[0] | tonumber), name: .[1], state: .[2], label: ((.[3] // "") | if . == "" then null else . end)}]' "$STUB_DIR/assets" \
+          | jq -r "$filter" ;;
       *) echo "unexpected gh call: $*" >&2; exit 2 ;;
     esac
 """)
@@ -49,8 +57,12 @@ CURL = textwrap.dedent("""\
       esac
       shift
     done
-    encoded="${url##*name=}"
+    query="${url#*\\?}"
+    encoded="${query#name=}"; encoded="${encoded%%&*}"
+    label=""
+    case "$query" in *"&label="*) label="${query##*&label=}"; label="$(printf '%b' "${label//%/\\\\x}")" ;; esac
     name="$(printf '%b' "${encoded//%/\\\\x}")"
+    name="${STUB_SERVED_NAME:-${name//\\~/.}}"
     echo "upload $encoded" >> "$STUB_DIR/calls"
     if [ -n "${STUB_CURL_FAIL:-}" ]; then
       printf '%s' "$STUB_CURL_FAIL" > "$out"
@@ -59,9 +71,13 @@ CURL = textwrap.dedent("""\
     # A counter, never reused, as GitHub's ids are not after a delete.
     id=$(( $(cat "$STUB_DIR/next-id" 2>/dev/null || echo 100) + 1 ))
     echo "$id" > "$STUB_DIR/next-id"
-    echo "$id $name uploaded" >> "$STUB_DIR/assets"
+    echo "$id $name uploaded $label" >> "$STUB_DIR/assets"
     if [ -n "${STUB_CORRUPT:-}" ]; then echo corrupt > "$STUB_DIR/asset-$id"; else cp "$data" "$STUB_DIR/asset-$id"; fi
-    echo '{}' > "$out"
+    if [ -n "${STUB_UPLOAD_REPLY:-}" ]; then
+      printf '%s' "$STUB_UPLOAD_REPLY" > "$out"
+    else
+      jq -n --argjson id "$id" --arg name "$name" '{id: $id, name: $name, state: "uploaded"}' > "$out"
+    fi
 """)
 
 
@@ -375,6 +391,44 @@ def test_a_release_serving_something_else_fails(stubs):
     assert "release 7 serves a x.deb that differs from the one built" in result.stderr
 
 
+def test_a_name_github_renames_is_found_checked_and_found_again_on_a_re_run(stubs):
+    built(stubs, "x_1.0~rc1_all.deb", b"x")
+    result, _ = attach(stubs, "x_1.0~rc1_all.deb")
+    assert result.returncode == 0, result.stderr
+    assert served(stubs) == {"x_1.0.rc1_all.deb": b"x"}
+    assert "release-attach: x_1.0~rc1_all.deb (served as x_1.0.rc1_all.deb) served as built" in result.stdout
+    assert "::warning::" not in result.stdout
+    result, calls = attach(stubs, "x_1.0~rc1_all.deb")
+    assert result.returncode == 0, result.stderr
+    assert "x_1.0~rc1_all.deb (served as x_1.0.rc1_all.deb) is already attached and identical; left as it is" in result.stdout
+    assert calls.count("upload x_1.0~rc1_all.deb") == 1
+
+
+def test_a_renaming_not_predicted_is_checked_and_warned_about(stubs):
+    built(stubs, "x+1.deb", b"x")
+    result, _ = attach(stubs, "x+1.deb", STUB_SERVED_NAME="x.1.deb")
+    assert result.returncode == 0, result.stderr
+    assert "::warning::release-attach: GitHub serves x+1.deb as x.1.deb, not x+1.deb" in result.stdout
+    assert "release-attach: x+1.deb (served as x.1.deb) served as built" in result.stdout
+
+
+def test_two_files_github_would_serve_under_one_name_attach_nothing(stubs):
+    built(stubs, "x_1.0~rc1.deb", b"a")
+    built(stubs, "x_1.0.rc1.deb", b"b")
+    result, calls = attach(stubs, "x_1.0~rc1.deb x_1.0.rc1.deb")
+    assert result.returncode == 1
+    assert "two files would both be served as x_1.0.rc1.deb, so nothing is attached" in result.stderr
+    assert calls == []
+
+
+def test_a_reply_naming_no_asset_fails_saying_what_github_said(stubs):
+    built(stubs, "x.deb", b"x")
+    result, _ = attach(stubs, "x.deb", STUB_UPLOAD_REPLY='{"oops":1}')
+    assert result.returncode == 1
+    assert 'GitHub accepted x.deb for release 7 but its reply names no asset' in result.stderr
+    assert '{"oops":1}' in result.stderr
+
+
 @pytest.mark.parametrize(
     "files, release, message",
     [(" \n", "7", "the files input names no file"), ("x.deb", "", "no release to attach to")],
@@ -390,3 +444,55 @@ def test_a_cancelled_release_fails_naming_the_job(stubs):
     result, _ = run(".github/workflows/release-cancelled.yaml", stubs, JOB="build-and-release")
     assert result.returncode == 1
     assert "The build-and-release job ended as cancelled" in result.stderr
+
+
+def test_a_file_missing_after_upload_fails_listing_what_the_release_serves(stubs):
+    built(stubs, "x.deb", b"x")
+    result, _ = attach(stubs, "x.deb", STUB_UPLOAD_REPLY='{"name":"z.deb"}')
+    assert result.returncode == 1
+    assert (
+        "release 7 does not serve x.deb (served as z.deb) after attaching it; it serves: x.deb (uploaded)"
+        in result.stderr
+    )
+
+
+def labels(stubs):
+    return {line.split()[1]: line.split()[3] for line in (stubs / "assets").read_text().splitlines()}
+
+
+def test_each_file_is_labelled_with_its_built_name(stubs):
+    built(stubs, "x_1.0~rc1_all.deb", b"x")
+    built(stubs, "a&b#1%.deb", b"y")
+    result, _ = attach(stubs, "x_1.0~rc1_all.deb a&b#1%.deb")
+    assert result.returncode == 0, result.stderr
+    assert labels(stubs) == {"x_1.0.rc1_all.deb": "x_1.0~rc1_all.deb", "a&b#1%.deb": "a&b#1%.deb"}
+
+
+def test_a_re_run_finds_a_file_by_its_label_whatever_github_renamed_it_to(stubs):
+    built(stubs, "x+1.deb", b"x")
+    result, _ = attach(stubs, "x+1.deb", STUB_SERVED_NAME="x.1.deb")
+    assert result.returncode == 0, result.stderr
+    result, calls = attach(stubs, "x+1.deb", STUB_SERVED_NAME="x.1.deb")
+    assert result.returncode == 0, result.stderr
+    assert "x+1.deb (served as x.1.deb) is already attached and identical; left as it is" in result.stdout
+    assert calls.count("upload x%2B1.deb") == 1
+
+
+def test_a_file_from_before_labels_is_found_by_its_predicted_name(stubs):
+    built(stubs, "x_1.0~rc1.deb", b"same")
+    (stubs / "assets").write_text("5 x_1.0.rc1.deb uploaded\n")
+    (stubs / "asset-5").write_bytes(b"same")
+    result, calls = attach(stubs, "x_1.0~rc1.deb")
+    assert result.returncode == 0, result.stderr
+    assert "is already attached and identical; left as it is" in result.stdout
+    assert not any(call.startswith("upload") for call in calls)
+
+
+def test_a_labelled_file_is_not_mistaken_for_another_by_its_served_name(stubs):
+    # Served as x.deb but labelled as another file: not this one's earlier upload.
+    built(stubs, "x.deb", b"new")
+    (stubs / "assets").write_text("5 x.deb uploaded other.deb\n")
+    (stubs / "asset-5").write_bytes(b"old")
+    result, calls = attach(stubs, "x.deb", STUB_CURL_FAIL='{"message":"already_exists"}')
+    assert result.returncode == 1
+    assert "gh api --method DELETE repos/L337-org/thing/releases/assets/5" not in calls

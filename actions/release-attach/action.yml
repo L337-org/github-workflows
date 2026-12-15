@@ -12,9 +12,17 @@ description: 'Attach built files to the release that started the run, replacing 
 #
 # What the release serves is read back afterwards and compared byte for byte with the build,
 # rather than inferred from the upload's exit status.
+#
+# GitHub renames some characters in an asset's name, and documents only that it does: a Debian
+# pre-release such as x_1.0~rc1_all.deb is served as x_1.0.rc1_all.deb.  The check reads the name
+# GitHub reports for each upload, so it holds whatever the rule.  Each file is uploaded with its
+# built name as its label, which GitHub keeps as given and shows in place of the served name, so
+# an earlier run's file is found by its label.  One without a label, from before labels were set,
+# is found by the name served_as predicts from the renamings seen so far.  A prediction GitHub
+# contradicts is warned about, naming both, because the collision check relies on it.
 inputs:
   files:
-    description: 'The files to attach, separated by any whitespace; each may be a glob, such as dist/*.deb.  Each is attached under its own name, which cannot hold whitespace.'
+    description: 'The files to attach, separated by any whitespace; each may be a glob, such as dist/*.deb.  Each is attached under its own name, which cannot hold whitespace, and which GitHub may change: a ~ is served as a full stop.'
     required: true
   release-id:
     description: 'The release to attach them to.  The one that started the run by default.'
@@ -65,28 +73,59 @@ runs:
           fi
         done
 
+        # The name GitHub is expected to serve a file under.  Only renamings observed are here.
+        served_as() {
+          printf '%s' "${1//\~/.}"
+        }
+        # A file's name, with the one GitHub serves it under when that differs.
+        described() {
+          if [ "$1" = "$2" ]; then printf '%s' "$1"; else printf '%s (served as %s)' "$1" "$2"; fi
+        }
+        # Two files expected to be served under one name would replace each other, so neither is
+        # attached.  A collision only through a renaming served_as does not know of is found by
+        # GitHub refusing the second upload, with the first already attached.
+        predicted=()
+        for file in "${files[@]}"; do
+          name="$(basename "$file")"
+          for other in "${predicted[@]+"${predicted[@]}"}"; do
+            if [ "$other" = "$(served_as "$name")" ]; then
+              echo "::error::release-attach: two files would both be served as $other, so nothing is attached; rename one" >&2
+              exit 1
+            fi
+          done
+          predicted+=("$(served_as "$name")")
+        done
+
         list() {
-          gh api "repos/$REPO/releases/$RELEASE_ID/assets" --paginate --jq '.[] | "\(.id) \(.name) \(.state)"'
+          gh api "repos/$REPO/releases/$RELEASE_ID/assets" --paginate --jq '.[] | "\(.id) \(.name) \(.state) \(.label // "")"'
         }
         fetch() {
           gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$1" >"$2"
         }
 
         assets="$(list)"
-        for file in "${files[@]}"; do
+        served=()
+        for i in "${!files[@]}"; do
+          file="${files[$i]}"
           name="$(basename "$file")"
-          id="" state=""
-          read -r id _ state <<<"$(awk -v n="$name" '$2 == n' <<<"$assets")" || true
+          expected="${predicted[$i]}"
+          id="" found="" state=""
+          # By label first: it is the built name whatever GitHub did to the served one.
+          read -r id found state _ <<<"$(awk -v l="$name" '$4 == l' <<<"$assets")" || true
+          if [ -z "${id:-}" ]; then
+            read -r id found state _ <<<"$(awk -v n="$expected" '$2 == n && $4 == ""' <<<"$assets")" || true
+          fi
           if [ -n "${id:-}" ]; then
             if [ "$state" = uploaded ]; then
               fetch "$id" "$RUNNER_TEMP/release-attach-existing"
               if cmp -s "$file" "$RUNNER_TEMP/release-attach-existing"; then
-                echo "release-attach: $name is already attached and identical; left as it is"
+                echo "release-attach: $(described "$name" "$found") is already attached and identical; left as it is"
+                served[i]="$found"
                 continue
               fi
-              echo "::warning::release-attach: $name is already attached and differs from this build, so an earlier run of this release attached a different build; replacing it"
+              echo "::warning::release-attach: $(described "$name" "$found") is already attached and differs from this build, so an earlier run of this release attached a different build; replacing it"
             else
-              echo "::warning::release-attach: $name is already on the release as an upload that never finished ($state), left by an earlier run; replacing it"
+              echo "::warning::release-attach: $(described "$name" "$found") is already on the release as an upload that never finished ($state), left by an earlier run; replacing it"
             fi
             gh api --method DELETE "repos/$REPO/releases/assets/$id" >/dev/null
           fi
@@ -103,26 +142,35 @@ runs:
             -H "Content-Type: $type" \
             --data-binary "@$file" \
             --output "$RUNNER_TEMP/release-attach-upload.json" \
-            "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$encoded"; then
+            "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$encoded&label=$encoded"; then
             echo "::error::release-attach: uploading $name to release $RELEASE_ID failed; GitHub said: $(cat "$RUNNER_TEMP/release-attach-upload.json" 2>/dev/null)" >&2
             exit 1
           fi
-          echo "release-attach: $name attached, sha256 $(sha256sum <"$file" | cut -d' ' -f1)"
+          served[i]="$(jq -r '.name // empty' "$RUNNER_TEMP/release-attach-upload.json" 2>/dev/null || true)"
+          if [ -z "${served[$i]}" ]; then
+            echo "::error::release-attach: GitHub accepted $name for release $RELEASE_ID but its reply names no asset, so what it serves cannot be checked; it said: $(cat "$RUNNER_TEMP/release-attach-upload.json" 2>/dev/null)" >&2
+            exit 1
+          fi
+          if [ "${served[$i]}" != "$expected" ]; then
+            echo "::warning::release-attach: GitHub serves $name as ${served[$i]}, not $expected as served_as in release-attach predicts, so the check that no two files collide on one name did not cover it; add the renaming to served_as"
+          fi
+          echo "release-attach: $(described "$name" "${served[$i]}") attached, sha256 $(sha256sum <"$file" | cut -d' ' -f1)"
         done
 
         assets="$(list)"
-        for file in "${files[@]}"; do
+        for i in "${!files[@]}"; do
+          file="${files[$i]}"
           name="$(basename "$file")"
           id="" state=""
-          read -r id _ state <<<"$(awk -v n="$name" '$2 == n' <<<"$assets")" || true
+          read -r id _ state _ <<<"$(awk -v n="${served[$i]}" '$2 == n' <<<"$assets")" || true
           if [ -z "${id:-}" ] || [ "$state" != uploaded ]; then
-            echo "::error::release-attach: release $RELEASE_ID does not serve $name after attaching it" >&2
+            echo "::error::release-attach: release $RELEASE_ID does not serve $(described "$name" "${served[$i]}") after attaching it; it serves: $(awk '{printf "%s%s (%s)", sep, $2, $3; sep=", "}' <<<"$assets")" >&2
             exit 1
           fi
           fetch "$id" "$RUNNER_TEMP/release-attach-served"
           if ! cmp -s "$file" "$RUNNER_TEMP/release-attach-served"; then
-            echo "::error::release-attach: release $RELEASE_ID serves a $name that differs from the one built" >&2
+            echo "::error::release-attach: release $RELEASE_ID serves a $(described "$name" "${served[$i]}") that differs from the one built" >&2
             exit 1
           fi
-          echo "release-attach: $name served as built"
+          echo "release-attach: $(described "$name" "${served[$i]}") served as built"
         done
