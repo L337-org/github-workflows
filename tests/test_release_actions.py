@@ -91,6 +91,7 @@ def run(relative, stubs, **env):
         "PATH": f"{stubs}:{os.environ['PATH']}",
         "STUB_DIR": str(stubs),
         "RUNNER_TEMP": str(stubs),
+        "GITHUB_OUTPUT": str(stubs / "output"),
         "GITHUB_SHA": "abc123",
         "REPO": "L337-org/thing",
         "GH_TOKEN": "token",
@@ -115,12 +116,111 @@ def preflight(stubs, **env):
     return run(PREFLIGHT, stubs, **{**base, **env})
 
 
+def outputs(stubs):
+    lines = (stubs / "output").read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
 def test_a_release_tagged_with_the_declared_version_passes(stubs):
     result, calls = preflight(stubs)
     assert result.returncode == 0, result.stderr
     assert "release-preflight: releasing 1.2.3, tagged v1.2.3, from abc123" in result.stdout
     # A major version above 0 does not ask whether it is a pre-release.
     assert calls == []
+    assert outputs(stubs) == {
+        "stage": "", "stage-number": "", "debian-version": "1.2.3", "pep440-version": "1.2.3",
+    }
+
+
+def test_every_output_the_step_writes_is_declared_by_the_action():
+    document = yaml.safe_load((ROOT / PREFLIGHT).read_text())
+    declared = {name: spec["value"] for name, spec in document["outputs"].items()}
+    assert declared == {
+        name: f"${{{{ steps.check.outputs.{name} }}}}"
+        for name in ("stage", "stage-number", "debian-version", "pep440-version")
+    }
+    (step,) = [s for s in document["runs"]["steps"] if "run" in s]
+    assert step["id"] == "check"
+    for name in declared:
+        assert f'echo "{name}=' in step["run"]
+
+
+@pytest.mark.parametrize(
+    "tag, version, prefix, stage, number, debian, pep440",
+    [
+        ("v8.0.0-alpha1", "8.0.0", "v", "alpha", "1", "8.0.0~alpha1", "8.0.0a1"),
+        ("v8.0.0-beta2", "8.0.0", "v", "beta", "2", "8.0.0~beta2", "8.0.0b2"),
+        ("v8.0.0-rc1", "8.0.0", "v", "rc", "1", "8.0.0~rc1", "8.0.0rc1"),
+        ("v8.0.0-rc10", "8.0.0", "v", "rc", "10", "8.0.0~rc10", "8.0.0rc10"),
+        ("6.2-rc3", "6.2", "", "rc", "3", "6.2~rc3", "6.2rc3"),
+        # A 0.x project shows its stage in the version, but a suffix on one is not refused.
+        ("v0.4.0-beta1", "0.4.0", "v", "beta", "1", "0.4.0~beta1", "0.4.0b1"),
+    ],
+)
+def test_a_pre_release_tag_names_its_stage_in_each_form(
+    stubs, tag, version, prefix, stage, number, debian, pep440
+):
+    result, calls = preflight(stubs, TAG=tag, VERSION=version, PREFIX=prefix, STUB_PRERELEASE="true")
+    assert result.returncode == 0, result.stderr
+    assert calls == ["gh api repos/L337-org/thing/releases/7 --jq .prerelease"]
+    assert outputs(stubs) == {
+        "stage": stage, "stage-number": number, "debian-version": debian, "pep440-version": pep440,
+    }
+    assert (
+        f"release-preflight: releasing {version} {stage} {number}, as {debian} for Debian and "
+        f"{pep440} for Python, tagged {tag}, from abc123"
+    ) in result.stdout
+
+
+def test_a_pre_release_tag_on_a_release_not_marked_pre_release_is_refused(stubs):
+    result, _ = preflight(stubs, TAG="v8.0.0-rc1", VERSION="8.0.0", STUB_PRERELEASE="false")
+    assert result.returncode == 1
+    assert (
+        "the tag 'v8.0.0-rc1' names a pre-release, rc 1 of 8.0.0, so its release must be marked "
+        "as a pre-release; edit release 7, tick pre-release, and re-run this workflow"
+    ) in result.stderr
+    assert not (stubs / "output").exists()
+
+
+def test_a_pre_release_tag_whose_release_cannot_be_read_fails_saying_so(stubs):
+    result, _ = preflight(stubs, TAG="v8.0.0-rc1", VERSION="8.0.0", STUB_GH_EXIT=1)
+    assert result.returncode == 1
+    assert "could not read release 7 of L337-org/thing to see whether it is marked pre-release" in result.stderr
+
+
+def test_a_full_release_marked_pre_release_is_not_refused(stubs):
+    # A tag with no stage is not checked against the flag above 0.x, as before stages existed.
+    result, calls = preflight(stubs, STUB_PRERELEASE="true")
+    assert result.returncode == 0, result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v8.0.0-rc0", "v8.0.0-rc01", "v8.0.0-rc", "v8.0.0-pre1", "v8.0.0-RC1", "v8.0.0rc1",
+        "v8.0.0-rc1.1", "v8.0.0-rc1-rc2", "v8.0.1-rc1", "8.0.0-rc1", "v8.0.0-mvp1", "v8.0.0-",
+        # A stage alone, with nothing before it to match the version.
+        "rc1",
+    ],
+)
+def test_a_suffix_that_is_not_a_stage_and_number_is_refused(stubs, tag):
+    result, calls = preflight(stubs, TAG=tag, VERSION="8.0.0", STUB_PRERELEASE="true")
+    assert result.returncode == 1
+    assert (
+        f"the release's tag is '{tag}', but the repository declares 8.0.0, so the tag must be "
+        "'v8.0.0', or for a pre-release 'v8.0.0-' followed by alpha, beta or rc and a number "
+        "from 1, as in 'v8.0.0-rc1'"
+    ) in result.stderr
+    # Refused on the tag alone, before the release is read.
+    assert calls == []
+
+
+def test_the_prefix_and_version_are_matched_as_text_not_as_a_pattern(stubs):
+    # In a shell pattern * and ? match anything, so an unquoted match would accept this tag.
+    result, _ = preflight(stubs, TAG="v1x2x3-rc1", VERSION="1?2?3", STUB_PRERELEASE="true")
+    assert result.returncode == 1
+    assert "so the tag must be 'v1?2?3'" in result.stderr
 
 
 def test_the_prefix_defaults_to_v_and_an_empty_one_is_held_by_the_probe():

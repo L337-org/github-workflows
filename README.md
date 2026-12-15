@@ -8,7 +8,7 @@ without a pull request in each.  See [Versions and releases](#versions-and-relea
 |---|---|---|
 | `actions/repo-hygiene` | Composite action: the conventions every repository shares - no internal references, every CI job bounded, every failed run reported, every Slack post given a channel, the instruction layer intact, the detail layer routed. | a step, after `actions/checkout` |
 | `actions/action-pins` | Composite action: every `uses:` names a 40-hex commit SHA, or a version tag of this repository. | a step, after `actions/checkout` |
-| `actions/release-preflight` | Composite action: fails a release that is not this organisation's, whose tag is not the declared version, or whose major version is 0 and is not marked pre-release. | a step, first in a workflow triggered by `release` |
+| `actions/release-preflight` | Composite action: fails a release that is not this organisation's, whose tag is not the declared version, or that should be marked pre-release and is not; outputs the version as Debian and Python write it. | a step, first in a workflow triggered by `release` |
 | `actions/release-attach` | Composite action: attaches built files to the release, replacing any an earlier failed run left, then checks the release serves each as built. | a step, with `files:` |
 | `.github/workflows/release-cancelled.yaml` | Reusable workflow: fails the run when a release workflow's job was cancelled, as its timeout does, so the release reports. | a job with `uses:`, after the release's last job |
 | `actions/apt-install` | Composite action: installs packages from the runner image's apt sources, with the downloaded files cached and checked against the signed index, and each apt call bounded and retried. | a step, with `packages:` |
@@ -104,9 +104,30 @@ jobs:
   passes `tag-prefix: ''`.  Each repository only has to be consistent with its own history.
   GitHub documents a default only for an input not given, so that one given as empty overrides
   it is held by this repository's `input-defaults` premerge job.
+- **A pre-release tag adds a stage.**  For a pre-release of a 1.x or later version, the tag adds
+  `-alpha<N>`, `-beta<N>` or `-rc<N>` to the declared version, N a whole number from 1, as in
+  `v8.0.0-rc1`.  The version file keeps the final version, so the final release can be published
+  from the commit the pre-release tested.  Preflight fails a tag with a stage unless its release
+  is marked pre-release, and a tag whose suffix is anything else.
 - **A major version of 0 is always a pre-release.**  Preflight fails such a release unless it is
-  marked pre-release, read from the release when the step runs, so ticking the flag and
-  re-running is enough.
+  marked pre-release.  A 0.x version shows its stage in its number, so its tags need no suffix.
+- **The flag is read when the step runs**, from the release rather than the event, so ticking
+  pre-release and re-running is enough.
+- **The version as each packaging writes it.**  Preflight outputs `stage` and `stage-number`,
+  empty for a tag with no stage, and the version for a Debian package and for a Python one, so
+  no repository maps the stage its own way:
+
+  | Tag | `debian-version` | `pep440-version` |
+  |---|---|---|
+  | `v8.0.0-alpha1` | `8.0.0~alpha1` | `8.0.0a1` |
+  | `v8.0.0-beta2` | `8.0.0~beta2` | `8.0.0b2` |
+  | `v8.0.0-rc1` | `8.0.0~rc1` | `8.0.0rc1` |
+  | `v8.0.0` | `8.0.0` | `8.0.0` |
+
+  Each sorts alpha before beta before rc before the final release.  A Debian version needs the
+  `~`: `8.0.0rc1` sorts after `8.0.0`, so an install of it would never upgrade to the final
+  release.  Read them with an `id:` on the preflight step, as in
+  `${{ steps.preflight.outputs.debian-version }}`.
 - **A file already on the release is replaced.**  Preflight lets through only releases that
   should be built, so a file of the same name means an earlier run of this release failed after
   attaching it, and this run is recovering: one identical to the build is left as it is, and
@@ -138,6 +159,11 @@ inputs are at the top of `.github/workflows/claude-review.yaml`.
   before it.  A full review after earlier rounds gets the previous review and every reply since
   the first, so a rewrite does not resurrect a declined finding.  The comments are capped at
   60,000 characters, oldest dropped first, and the prompt says when that happened.
+- **The base branch's rules.**  The review action restores the instruction files it reads at
+  startup, `CLAUDE.md`, `AGENTS.md` and `.claude/` among them, from the base branch, and keeps
+  the pull request's versions under `.claude-pr/`, so a pull request cannot rewrite the rules
+  its own review follows.  The files they route to elsewhere in the tree are not restored.  The
+  prompt tells the reviewer, so it does not take the restored files for uncommitted changes.
 - **A bound on automatic rounds.**  The caller says, with `push-triggered`, whether a push
   started the run.  After `max-auto-reviews` push-triggered reviews (default 10) since the last
   full review, a push posts one notice that automatic reviews are paused and then stays quiet.

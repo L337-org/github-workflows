@@ -5,8 +5,12 @@ name: 'Claude review'
 #
 # Claude reads and returns a verdict; it never writes to GitHub.  It gets read-only tools, and
 # its review comes back as structured output that a later step posts.  That keeps the posting
-# token out of a session whose input - the diff, and the instruction files on the PR branch -
-# the PR author controls.
+# token out of a session whose input - the diff, and the files on the PR branch - the PR author
+# controls.  The review action restores the instruction files it reads at startup, CLAUDE.md,
+# AGENTS.md and .claude/ among them, from the base branch, and keeps the PR's versions under
+# .claude-pr/, so a PR cannot rewrite the rules its own review follows; the files they route to
+# elsewhere in the tree are not restored, and are the PR's.  The prompt tells the reviewer so,
+# because otherwise it takes the restored files for uncommitted changes to the checkout.
 #
 # Two depths.  A PR with no earlier review from this workflow gets a full review of everything
 # it changes, at high effort, with no turn cap, so that pre-existing problems surface once.  A
@@ -75,7 +79,7 @@ jobs:
     # could steer the verdict.  A refused request gets a reply so it does not look ignored.
     # A bot pull request asked for by comment is not held to that, because the line is drawn at
     # what the outside author can change: a fork author can rewrite anything on the branch,
-    # including the instruction files the review is told to read, while a dependency bot changes
+    # including the files the instruction files route the review to, while a dependency bot changes
     # only manifests, lock files and anything vendored.  Vendored code is text written outside
     # the repository, so a request on a pull request that carries it reviews that text under the
     # token; that is accepted, since the verdict is advisory and the review cannot write.
@@ -362,6 +366,14 @@ jobs:
             and every file they tell you to read for review or for the areas the change touches -
             and review against them.  They are written for assistants doing the work as well as
             reviewing it; apply the review rules, and judge the change against the rest.
+
+            The review action has restored the instruction files it reads at startup - among them
+            `CLAUDE.md`, `AGENTS.md` and `.claude/` - from the base branch, and put the pull
+            request's versions of them under `.claude-pr/`, so that the rules you review against
+            are the base branch's.  Where the pull request changes one of them, your working tree
+            therefore differs from the head commit.  That difference is expected and is not an
+            uncommitted change: do not report it.  Review the pull request's changes to those
+            files from the diff, or from `.claude-pr/`.
 
             Read the whole change yourself: there are no other agents to hand parts of it to.
 

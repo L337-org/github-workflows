@@ -107,6 +107,16 @@ def test_the_session_cannot_hand_work_to_other_agents_and_must_say_whether_it_fi
     assert "complete" in schema["required"]
 
 
+def test_the_reviewer_is_told_the_instruction_files_are_the_base_branch_s():
+    # The review action restores them from the base branch and keeps the pull request's under
+    # .claude-pr/; told nothing, the reviewer reports the restore as an uncommitted change.
+    step = review_step("Review")
+    assert step["uses"].startswith("anthropics/claude-code-action@")
+    prompt = " ".join(step["with"]["prompt"].split())
+    assert "put the pull request's versions of them under `.claude-pr/`" in prompt
+    assert "That difference is expected and is not an uncommitted change: do not report it." in prompt
+
+
 # Answers `gh api` with the comments in $STUB_COMMENTS, one JSON object a line, as the step's
 # `--jq '.[]'` would.
 GH_COMMENTS = textwrap.dedent("""\
