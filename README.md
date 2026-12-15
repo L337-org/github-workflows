@@ -176,14 +176,15 @@ inputs are at the top of `.github/workflows/claude-review.yaml`.
   that push is at or after the comment or is not of the current head.  The review then checks
   out the head the gate passed rather than looking it up again.  So nothing pushed after the
   request is reviewed under the token.
-- **Bot and fork pull requests are skipped.**  GitHub gives no Actions secrets to a run started by
-  Dependabot or by a fork pull request, and bot pull requests are reviewed by hand, so a gate job
-  skips those runs with a notice instead of failing.  A pull request a bot opened is skipped whoever
-  starts the run, since a person pushing to it or asking by comment brings the token with them; a
-  request by comment gets a reply saying so.  A fork pull request is refused even when a maintainer
-  asks by comment, because that run carries the token over text written by someone with no access;
-  the request gets a reply saying so.  A notice saying no token arrived, on a pull request that is
-  neither, means the secret is missing or not passed.
+- **Bot pull requests are reviewed only on request, and fork pull requests not at all.**  GitHub
+  gives no Actions secrets to a run started by Dependabot or by a fork pull request, so a gate job
+  skips those runs with a notice instead of failing.  A pull request a bot opened is not reviewed
+  automatically whoever starts the run, so pushing a fix to a Dependabot branch does not spend a
+  review on it.  Commenting `/claude-review` or `/claude-review full` on one does ask for a
+  review, under the same head check as any other request.  A fork pull request is refused even
+  when a maintainer asks by comment, because that run carries the token over text written by
+  someone with no access; the request gets a reply saying so.  A notice saying no token arrived, on
+  a pull request that is neither, means the secret is missing or not passed.
 - **A review that returns no verdict says why.**  The comment headed `Claude review did not
   complete` and the run log both carry the session's result record - its status and error text,
   such as a usage limit - without the usage and cost figures.  The comment carries no marker, so
