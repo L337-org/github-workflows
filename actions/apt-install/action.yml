@@ -143,9 +143,11 @@ runs:
         apt_retry "installing ${packages[*]}" apt_install_once "${packages[@]}"
 
         # The cache saves what is left here, so an image that deletes downloaded packages would
-        # leave nothing to save and every run would download again, unnoticed.  A warning, not a
-        # failure: it also happens, rightly, when the image already has every package.
+        # leave nothing to save and every run would download again, unnoticed.  Not when apt
+        # planned to install nothing, because the image has every package already.
         debs=("$APT_ARCHIVES"/*.deb)
-        if (( ${#debs[@]} == 0 )); then
-          echo "::warning::apt-install: no package file is left in $APT_ARCHIVES, so nothing will be cached: either the image has every package already, or its apt configuration deletes downloads (APT::Keep-Downloaded-Packages)"
+        if [ ! -s "$PLAN" ]; then
+          echo "apt-install: the image has every package already, so there is nothing to cache"
+        elif (( ${#debs[@]} == 0 )); then
+          echo "::warning::apt-install: no package file is left in $APT_ARCHIVES, so nothing will be cached and every run will download again: the image's apt configuration may delete downloads (APT::Keep-Downloaded-Packages)"
         fi
