@@ -19,7 +19,7 @@ inputs:
     description: 'The packages to sign, separated by any whitespace; each may be a glob, such as dist/*.rpm.  They are signed in place.'
     required: true
   key:
-    description: 'The base64 of the exported signing subkey, from a secret of an environment only a release can use.'
+    description: 'The base64 of the exported signing subkey, from a secret of an environment only a release can use.  It must have no passphrase, since nothing here can enter one.'
     required: true
   fingerprint:
     description: 'The fingerprint of the main key the subkey belongs to.  The organisation''s RPM key by default; only a test needs another.'
@@ -88,6 +88,11 @@ runs:
         # Field 15 of a secret key's record is # when its secret half is absent.
         [ "$(awk -F: '$1 == "sec" { print $15 }' <<<"$secret")" = '#' ] ||
           fail "the key holds the main key's secret half, which must stay offline, so nothing is signed; export the subkey alone with gpg --export-secret-subkeys, and treat the main key as leaked"
+
+        # Tried before rpmsign, whose own error for a key with a passphrase does not mention one.
+        if ! gpg --batch --pinentry-mode error --local-user "$FINGERPRINT" --output "$work/trial" --sign /dev/null 2>"$work/log"; then
+          fail "the key cannot sign, so nothing is signed; it must hold a signing subkey with no passphrase: $(tr '\n' ' ' <"$work/log")"
+        fi
 
         # Ubuntu's rpm looks for gpg where Ubuntu does not install it, so its path is given.
         if ! rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $FINGERPRINT" --addsign "${files[@]}" >"$work/log" 2>&1; then

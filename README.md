@@ -229,27 +229,32 @@ fingerprint, and how it is backed up, replaced and revoked are in
   since its digests match, so the check looks for a verified signature by name.
 - **Two keys are refused**: one that is not the organisation's, and one that holds the main key's
   secret half, which stays offline.
-- **It needs `gpg` and `rpm`** on the runner, which the Ubuntu images have.
+- **It needs `gpg` and `rpm`** on the runner, and fails naming the one that is missing.
 - **A leak from one project affects them all.**  Whoever holds the signing subkey can sign a package
   as any project, so every project that holds it limits it as below.
 
 **To give a project the key**, its owner does this once, before its first signed release:
 
-1. Create the environment `rpm-signing`, and allow it only the tags `v*`.  A release run's ref is
-   its tag.  An environment a workflow names that does not exist is created on first use with no
+1. Create the environment `rpm-signing`, and allow it only the tags `v*`, or the pattern its
+   releases use if it tags the bare version, here and below.  A release run's ref is its tag.  An environment a workflow names that does not exist is created on first use with no
    limit at all, so this comes first.
 2. Add a tag ruleset for `v*` that restricts creations, updates and deletions, with only admins
    able to bypass it.  Without it, anyone who can push could tag unreviewed code as a release and
    be given the key.  It also means only an admin can publish a release with a new tag.
 3. Add the signing subkey to the environment as the secret `RPM_GPG_PRIVATE_KEY`, never to the
    repository or the organisation, where any branch could read it.  It comes from the main key's
-   backup, as the link above describes.
+   backup, and [these steps](https://github.com/L337-org/dnf/blob/main/architecture/signing-key.md#giving-a-project-the-subkey)
+   export it.
 4. Verify, for a project named `NAME`:
    - `gh api repos/L337-org/NAME/environments/rpm-signing/deployment-branch-policies` lists only
      `v*`, with the type `tag`;
    - `gh api repos/L337-org/NAME/environments/rpm-signing/secrets` lists the secret, and
-     `gh api repos/L337-org/NAME/actions/secrets` does not;
-   - `gh api repos/L337-org/NAME/rulesets` lists the tag ruleset.
+     `gh api repos/L337-org/NAME/actions/secrets` and
+     `gh api repos/L337-org/NAME/actions/organization-secrets` do not;
+   - `gh api repos/L337-org/NAME/rulesets` lists the tag ruleset, and
+     `gh api repos/L337-org/NAME/rulesets/ID`, with its ID, shows it `active`, on `refs/tags/v*`,
+     with the rules `creation`, `update` and `deletion`, and no bypass but the organisation's and
+     the repository's admins.
 
 ## The Claude review
 

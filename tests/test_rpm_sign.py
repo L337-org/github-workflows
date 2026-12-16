@@ -53,9 +53,31 @@ def key():
         listing = gpg(home, "--with-colons", "--list-keys").decode().splitlines()
         fingerprint = next(line.split(":")[9] for line in listing if line.startswith("fpr"))
         gpg(home, "--quick-add-key", fingerprint, "ed25519", "sign", "never")
+        # Re-protected in a copy of the keyring, so the key above keeps having no passphrase.
+        other = tempfile.mkdtemp(prefix="rs")
+        try:
+            subprocess.run(
+                ["gpg", "--batch", "--import"], input=gpg(home, "--export-secret-keys", fingerprint),
+                env={**os.environ, "GNUPGHOME": other}, capture_output=True, check=True, timeout=60,
+            )
+            subprocess.run(
+                ["gpg", "--no-tty", "--pinentry-mode", "loopback", "--command-fd", "0", "--status-fd", "1",
+                 "--change-passphrase", fingerprint],
+                input=b"secret\nsecret\n", env={**os.environ, "GNUPGHOME": other},
+                capture_output=True, check=True, timeout=60,
+            )
+            protected = subprocess.run(
+                ["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "secret",
+                 "--export-secret-subkeys", fingerprint],
+                env={**os.environ, "GNUPGHOME": other}, capture_output=True, check=True, timeout=60,
+            ).stdout
+        finally:
+            subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": other}, timeout=30)
+            shutil.rmtree(other)
         yield {
             "fingerprint": fingerprint,
             "subkey": base64.b64encode(gpg(home, "--export-secret-subkeys", fingerprint)).decode(),
+            "protected": base64.b64encode(protected).decode(),
             "whole": base64.b64encode(gpg(home, "--export-secret-keys", fingerprint)).decode(),
         }
     finally:
@@ -134,6 +156,10 @@ def test_a_key_that_is_not_one_is_refused_without_being_quoted(stubs, key):
 
 def test_another_key_is_refused_naming_both(stubs, key):
     assert refused(stubs, sign(stubs, key, FINGERPRINT="A" * 40), key["fingerprint"], "A" * 40)
+
+
+def test_a_key_with_a_passphrase_is_refused_saying_so(stubs, key):
+    assert refused(stubs, sign(stubs, key, KEY=key["protected"]), "no passphrase")
 
 
 def test_the_main_keys_secret_half_is_refused(stubs, key):
