@@ -10,6 +10,7 @@ without a pull request in each.  See [Versions and releases](#versions-and-relea
 | `actions/action-pins` | Composite action: every `uses:` names a 40-hex commit SHA, or a version tag of this repository. | a step, after `actions/checkout` |
 | `actions/release-preflight` | Composite action: fails a release that is not this organisation's, whose tag is not the declared version, or that should be marked pre-release and is not; outputs the version as Debian and Python write it. | a step, first in a workflow triggered by `release` |
 | `actions/release-attach` | Composite action: attaches built files to the release, replacing any an earlier failed run left, then checks the release serves each as built, and can then start a workflow in a repository that pulls releases. | a step, with `files:` |
+| `actions/rpm-sign` | Composite action: signs built RPM packages with the organisation's RPM key, then checks each one verifies against that key. | a step, with `files:` and `key:`, after the build and before `release-attach` |
 | `.github/workflows/release-cancelled.yaml` | Reusable workflow: fails the run when a release workflow's job was cancelled, as its timeout does, so the release reports. | a job with `uses:`, after the release's last job |
 | `actions/apt-install` | Composite action: installs packages from the runner image's apt sources, with the downloaded files cached and checked against the signed index, and each apt call bounded and retried. | a step, with `packages:` |
 | `.github/workflows/claude-review.yaml` | Reusable workflow: a code review by Claude, full on the first round and a delta of the new commits after that. | a job with `uses:` |
@@ -200,6 +201,60 @@ start the puller's workflow itself once the files are attached and checked:
   above in its release workflow.
 - **Rotating the key**: generate a new private key in the App's settings, replace the
   `..._PRIVATE_KEY` secret's value, then delete the old key there.
+
+## Signing an RPM
+
+An RPM carries its signature inside the file, so a release signs its packages after building
+them and before attaching them:
+
+```yaml
+  build-and-release:
+    environment: rpm-signing
+    steps:
+      # ... build dist/*.rpm ...
+      - uses: L337-org/github-workflows/actions/rpm-sign@v2
+        with:
+          files: dist/*.rpm
+          key: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+      - uses: L337-org/github-workflows/actions/release-attach@v2
+        with:
+          files: dist/*.rpm
+```
+
+One key signs every project's packages, so a user trusts it once.  Its public half, its
+fingerprint, and how it is backed up, replaced and revoked are in
+[L337-org/dnf](https://github.com/L337-org/dnf#the-signing-key).
+
+- **The result is checked with rpm**, against this key alone.  rpm calls an unsigned package good,
+  since its digests match, so the check looks for a verified signature by name.
+- **Two keys are refused**: one that is not the organisation's, and one that holds the main key's
+  secret half, which stays offline.
+- **It needs `gpg` and `rpm`** on the runner, and fails naming the one that is missing.
+- **A leak from one project affects them all.**  Whoever holds the signing subkey can sign a package
+  as any project, so every project that holds it limits it as below.
+
+**To give a project the key**, its owner does this once, before its first signed release:
+
+1. Create the environment `rpm-signing`, and allow it only the tags `v*`, or the pattern its
+   releases use if it tags the bare version, here and below.  A release run's ref is its tag.  An environment a workflow names that does not exist is created on first use with no
+   limit at all, so this comes first.
+2. Add a tag ruleset for `v*` that restricts creations, updates and deletions, with only admins
+   able to bypass it.  Without it, anyone who can push could tag unreviewed code as a release and
+   be given the key.  It also means only an admin can publish a release with a new tag.
+3. Add the signing subkey to the environment as the secret `RPM_GPG_PRIVATE_KEY`, never to the
+   repository or the organisation, where any branch could read it.  It comes from the main key's
+   backup, and [these steps](https://github.com/L337-org/dnf/blob/main/architecture/signing-key.md#giving-a-project-the-subkey)
+   export it.
+4. Verify, for a project named `NAME`:
+   - `gh api repos/L337-org/NAME/environments/rpm-signing/deployment-branch-policies` lists only
+     `v*`, with the type `tag`;
+   - `gh api repos/L337-org/NAME/environments/rpm-signing/secrets` lists the secret, and
+     `gh api repos/L337-org/NAME/actions/secrets` and
+     `gh api repos/L337-org/NAME/actions/organization-secrets` do not;
+   - `gh api repos/L337-org/NAME/rulesets` lists the tag ruleset, and
+     `gh api repos/L337-org/NAME/rulesets/ID`, with its ID, shows it `active`, on `refs/tags/v*`,
+     with the rules `creation`, `update` and `deletion`, and no bypass but the organisation's and
+     the repository's admins.
 
 ## The Claude review
 

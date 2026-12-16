@@ -1,0 +1,111 @@
+name: 'Sign RPM packages'
+description: 'Sign built RPM packages with the organisation''s RPM key, then check each one verifies against that key alone.'
+
+# An RPM carries its signature inside the file, so a package is signed after it is built and
+# before it is attached to a release.
+#
+# The key is given as the base64 of an export holding the signing subkey without the main key's
+# secret half, which is kept offline.  An export that does hold it is refused: the main key can
+# issue and revoke subkeys, so it must never reach a runner.  The key's fingerprint is checked
+# too, so a package cannot be signed with a key users do not have.
+#
+# The result is checked with rpm rather than taken from rpmsign's exit status.  The check
+# imports this key alone into an empty database, and looks for a verified signature by name,
+# because rpm reports an unsigned package as good: its digests are all there is to check.
+#
+# The key is imported into a directory of its own, which is deleted however the step ends.
+inputs:
+  files:
+    description: 'The packages to sign, separated by any whitespace; each may be a glob, such as dist/*.rpm.  They are signed in place.'
+    required: true
+  key:
+    description: 'The base64 of the exported signing subkey, from a secret of an environment only a release can use.  It must have no passphrase, since nothing here can enter one.'
+    required: true
+  fingerprint:
+    description: 'The fingerprint of the main key the subkey belongs to.  The organisation''s RPM key by default; only a test needs another.'
+    required: false
+    default: 'EF5168F5D9AB5735E38F9B6F4CE42875C620DEEF'
+
+runs:
+  using: composite
+  steps:
+    - name: Sign each package, then check its signature
+      shell: bash
+      env:
+        FILES: ${{ inputs.files }}
+        KEY: ${{ inputs.key }}
+        FINGERPRINT: ${{ inputs.fingerprint }}
+        # rpm's answer is read below, so it must not be translated.
+        LC_ALL: C
+      run: |
+        fail() {
+          echo "::error::rpm-sign: $*" >&2
+          exit 1
+        }
+        if [ -z "$KEY" ]; then
+          fail "the key input is empty, so nothing is signed; a secret reads as empty when the job does not declare the environment that holds it"
+        fi
+        for tool in gpg rpmsign rpmkeys; do
+          command -v "$tool" >/dev/null || fail "$tool is not installed, so nothing is signed; on Ubuntu, the packages gnupg and rpm provide it"
+        done
+
+        words=()
+        read -ra words -d '' <<<"$FILES" || true
+        # Each word is a path or a glob, expanded here; one matching nothing is kept as written,
+        # so the check below names it.
+        files=()
+        for word in "${words[@]}"; do
+          shopt -s nullglob
+          # shellcheck disable=SC2206
+          matches=($word)
+          shopt -u nullglob
+          if (( ${#matches[@]} == 0 )); then files+=("$word"); else files+=("${matches[@]}"); fi
+        done
+        (( ${#files[@]} > 0 )) || fail "the files input names no file"
+        # Every file is checked before any is signed.
+        for file in "${files[@]}"; do
+          [ -f "$file" ] || fail "$(printf %q "$file") does not exist, so nothing is signed; the step that builds it says why"
+        done
+
+        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rpm-sign.XXXXXX")"
+        export GNUPGHOME="$work/gnupg"
+        mkdir -m 700 "$GNUPGHOME"
+        cleanup() {
+          gpgconf --kill all >/dev/null 2>&1 || true
+          rm -rf "$work"
+        }
+        trap cleanup EXIT
+
+        # gpg's own message says what was wrong with a key it refuses, and never quotes the key.
+        if ! printf '%s' "$KEY" | base64 -d 2>"$work/log" | gpg --batch --import 2>>"$work/log"; then
+          fail "the key could not be imported, so nothing is signed; it must be the base64 of an exported secret subkey: $(tr '\n' ' ' <"$work/log")"
+        fi
+        unset KEY
+
+        secret="$(gpg --batch --with-colons --list-secret-keys)"
+        found="$(awk -F: '$1 == "sec" { main = 1 } $1 == "fpr" && main { print $10; main = 0 }' <<<"$secret" | paste -sd ' ' -)"
+        [ "$found" = "$FINGERPRINT" ] || fail "the key belongs to ${found:-no key}, not to $FINGERPRINT, so nothing is signed"
+        # Field 15 of a secret key's record is # when its secret half is absent.
+        [ "$(awk -F: '$1 == "sec" { print $15 }' <<<"$secret")" = '#' ] ||
+          fail "the key holds the main key's secret half, which must stay offline, so nothing is signed; export the subkey alone with gpg --export-secret-subkeys, and treat the main key as leaked"
+
+        # Tried before rpmsign, whose own error for a key with a passphrase does not mention one.
+        if ! gpg --batch --pinentry-mode error --local-user "$FINGERPRINT" --output "$work/trial" --sign /dev/null 2>"$work/log"; then
+          fail "the key cannot sign, so nothing is signed; it must hold a signing subkey with no passphrase: $(tr '\n' ' ' <"$work/log")"
+        fi
+
+        # Ubuntu's rpm looks for gpg where Ubuntu does not install it, so its path is given.
+        if ! rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $FINGERPRINT" --addsign "${files[@]}" >"$work/log" 2>&1; then
+          fail "signing failed; rpmsign said: $(tr '\n' ' ' <"$work/log")"
+        fi
+
+        gpg --batch --armor --export "$FINGERPRINT" >"$work/public.asc"
+        mkdir "$work/db"
+        rpmkeys --dbpath "$work/db" --import "$work/public.asc"
+        for file in "${files[@]}"; do
+          answer="$(rpmkeys --dbpath "$work/db" --checksig "$file" 2>&1)" ||
+            fail "$(basename "$file") does not verify against $FINGERPRINT after signing; rpm said: $(tr '\n' ' ' <<<"$answer")"
+          [[ "$answer" == *"signatures OK"* ]] ||
+            fail "$(basename "$file") carries no signature after signing; rpm said: $(tr '\n' ' ' <<<"$answer")"
+          echo "rpm-sign: $(basename "$file") is signed and verifies against $FINGERPRINT"
+        done
