@@ -25,7 +25,9 @@ description: 'Attach built files to the release that started the run, replacing 
 # can start that repository's workflow once its files are attached and checked, rather than
 # waiting for its schedule.  The credential is a GitHub App installed only on the target, and
 # the token minted from it is limited to actions: write on that one repository, which can start
-# a workflow but not push, so what the target publishes is still decided by the target alone.
+# a workflow but not push.  That alone does not keep a leaked key from changing what is
+# published, because a dispatch names its ref; the README's dispatch section lists what the
+# target must also satisfy.
 # Inputs are checked before anything is attached, so a half-given dispatch attaches nothing.
 # The token is revoked by a step here rather than by the token action's post step, because
 # whether a post step runs for an action used inside a composite action is not documented.

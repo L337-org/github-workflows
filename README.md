@@ -174,15 +174,18 @@ start the puller's workflow itself once the files are attached and checked:
   stopping publishing rather than changing it:
   - The App is installed only on the target and granted only *Actions: read and write*.
   - The secrets the target publishes with, such as signing keys, belong to an environment that
-    only its default branch may use, never to the repository, and the publishing job declares
-    that environment.  GitHub enforces the environment's branch policy whatever another
-    branch's copy of the workflow says, so a dispatch at an older or unreviewed branch gets no
-    secrets.
+    only its default branch may use, never to the repository or the organisation, and the
+    publishing job declares that environment.  GitHub enforces the environment's branch policy
+    whatever another branch's copy of the workflow says, so a dispatch at an older or unreviewed
+    branch gets no secrets.  That run still gets the `GITHUB_TOKEN` its branch's workflow
+    declares, so the branches it could push to, the default branch and any it publishes from,
+    must be protected, for example by requiring pull requests or signed commits.
   - The target's dispatchable workflows take no inputs that change what they publish.
 
-  Even then, a re-run replays the run's original commit, and GitHub allows one for 30 days, so
-  a leaked key can repeat a publish by any default-branch commit of that window.  Rotating the
-  key ends it.
+  Even then, a re-run replays the run's original commit, and GitHub allows one for as long as
+  its [re-run window](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+  lasts (30 days at the time of writing), so a leaked key can repeat a publish by any
+  default-branch commit of that window.  Rotating the key ends it.
 - **All four inputs or none.**  A repository that passes none keeps the plain attach.  One that
   passes only some, as when a secret is not shared with it and reads as empty, fails before
   anything is attached, naming what is missing.
