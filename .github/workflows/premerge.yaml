@@ -166,3 +166,57 @@ jobs:
         with:
           value: ''
           expected: ''
+
+  rpm-sign:
+    # This repository's own action, from this commit, with the runner's rpm and a throwaway key:
+    # what the tests' stand-ins cannot show.  The package it signs is then installed on each
+    # distribution the organisation's RPM packages support, as their rpm is what has to accept
+    # it.  Enforcement is asked for by name, because rpm does not enforce signatures by default
+    # on every one of them.
+    runs-on: [ubuntu-latest]
+    name: rpm-sign signs
+    timeout-minutes: 15
+    steps:
+      - name: Check out source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Make a throwaway key and an unsigned package
+        id: make
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/key"
+          mkdir -m 700 "$GNUPGHOME"
+          mkdir dist
+          gpg --batch --passphrase '' --quick-gen-key 'Throwaway key' rsa4096 cert never
+          fingerprint="$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+          gpg --batch --passphrase '' --quick-add-key "$fingerprint" rsa4096 sign never
+          gpg --batch --armor --export "$fingerprint" >dist/public.asc
+          key="$(gpg --batch --pinentry-mode loopback --passphrase '' --export-secret-subkeys "$fingerprint" | base64 -w 0)"
+          echo "::add-mask::$key"
+          printf 'fingerprint=%s\nkey=%s\n' "$fingerprint" "$key" >>"$GITHUB_OUTPUT"
+          printf '%s\n' 'Name: signtest' 'Version: 1.0' 'Release: 1' 'Summary: Test' 'License: MIT' \
+            'BuildArch: noarch' '%description' 'Test' '%files' >"$RUNNER_TEMP/signtest.spec"
+          rpmbuild -bb --define "_rpmdir $PWD/dist" --define '_rpmfilename %{NAME}.rpm' "$RUNNER_TEMP/signtest.spec"
+
+      - name: Sign it
+        uses: ./actions/rpm-sign
+        with:
+          files: dist/*.rpm
+          key: ${{ steps.make.outputs.key }}
+          fingerprint: ${{ steps.make.outputs.fingerprint }}
+
+      - name: Each supported distribution refuses it without the key and installs it with
+        run: |
+          for image in fedora:latest quay.io/centos/centos:stream10; do
+            echo "== $image"
+            docker run --rm --volume "$PWD/dist:/dist:ro" "$image" bash -euo pipefail -c '
+              enforce="--define=_pkgverify_level all"
+              if out="$(rpm -i "$enforce" /dist/signtest.rpm 2>&1)"; then
+                echo "::error::installed without the key, so this check would pass on any package" >&2
+                exit 1
+              fi
+              grep -q NOKEY <<<"$out" || { echo "::error::refused for another reason: $out" >&2; exit 1; }
+              rpm --import /dist/public.asc
+              rpm -i "$enforce" /dist/signtest.rpm
+              rpm -q signtest
+            '
+          done
