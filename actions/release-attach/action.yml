@@ -23,7 +23,7 @@ description: 'Attach built files to the release that started the run, replacing 
 #
 # A repository that publishes through a pulling package repository, such as the apt aggregator,
 # can start that repository's workflow once its files are attached and checked, rather than
-# waiting for its schedule.  The credential is a GitHub App installed only on such targets, and
+# waiting for its schedule.  The credential is a GitHub App installed only on such repositories, and
 # the token minted from it is limited to actions: write on that one repository, which can start
 # a workflow but not push.  That alone does not keep a leaked key from changing what is
 # published, because a dispatch names its ref; the README's dispatch section lists what the

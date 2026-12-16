@@ -153,9 +153,9 @@ jobs:
 
 ### Starting a pulling repository's workflow
 
-A package repository that pulls releases, such as `L337-org/apt` or `L337-org/dnf`, publishes one at its next
-scheduled run, and GitHub runs schedules late or not at all under load.  `release-attach` can
-start the puller's workflow itself once the files are attached and checked:
+A package repository that pulls releases, such as `L337-org/apt` or `L337-org/dnf`,
+publishes one at its next scheduled run, and GitHub runs schedules late or not at all under load.
+`release-attach` can start the puller's workflow itself once the files are attached and checked:
 
 ```yaml
       - uses: L337-org/github-workflows/actions/release-attach@v2
@@ -171,10 +171,10 @@ start the puller's workflow itself once the files are attached and checked:
   for the target alone and `actions: write` alone, uses it, and revokes it.  That token cannot
   push, but it can start, cancel or disable the target's workflows, delete their runs, re-run a
   past run, and dispatch a workflow at any branch or tag with any inputs it declares.  The key
-  is bounded only by the App and the target, so three requirements keep a leaked key to
-  stopping publishing rather than changing it:
-  - The App is installed only on repositories that meet these requirements, and granted only
-    *Actions: read and write*.
+  itself can do that to every repository the App is installed on, so one leaked from any project
+  reaches them all.  Three requirements keep it to stopping publishing rather than changing it:
+  - The App is granted only *Actions: read and write*, and installed only on repositories that meet
+    the two requirements below.
   - The secrets the target publishes with, such as signing keys, belong to an environment that
     only its default branch may use, never to the repository or the organisation, and the
     publishing job declares that environment.  GitHub enforces the environment's branch policy
@@ -187,7 +187,7 @@ start the puller's workflow itself once the files are attached and checked:
   Even then, a re-run replays the run's original commit, and GitHub allows one for as long as
   its [re-run window](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
   lasts (30 days at the time of writing), so a leaked key can repeat a publish by any
-  default-branch commit of that window.  Rotating the key ends it.
+  default-branch commit of that window, in any of those repositories.  Rotating the key ends it.
 - **All four inputs or none.**  A repository that passes none keeps the plain attach.  One that
   passes only some, as when a secret is not shared with it and reads as empty, fails before
   anything is attached, naming what is missing.
