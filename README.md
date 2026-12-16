@@ -153,7 +153,7 @@ jobs:
 
 ### Starting a pulling repository's workflow
 
-A package repository that pulls releases, such as `L337-org/apt`, publishes one at its next
+A package repository that pulls releases, such as `L337-org/apt` or `L337-org/dnf`, publishes one at its next
 scheduled run, and GitHub runs schedules late or not at all under load.  `release-attach` can
 start the puller's workflow itself once the files are attached and checked:
 
@@ -163,8 +163,8 @@ start the puller's workflow itself once the files are attached and checked:
           files: dist/*.deb
           dispatch-repository: L337-org/apt
           dispatch-workflow: aggregate.yaml
-          dispatch-app-id: ${{ secrets.APT_PUBLISH_APP_ID }}
-          dispatch-private-key: ${{ secrets.APT_PUBLISH_PRIVATE_KEY }}
+          dispatch-app-id: ${{ secrets.PUBLISH_ARTEFACT_APP_ID }}
+          dispatch-private-key: ${{ secrets.PUBLISH_ARTEFACT_PRIVATE_KEY }}
 ```
 
 - **The credential must not be able to publish.**  Each run mints a token from the App's key
@@ -173,7 +173,8 @@ start the puller's workflow itself once the files are attached and checked:
   past run, and dispatch a workflow at any branch or tag with any inputs it declares.  The key
   is bounded only by the App and the target, so three requirements keep a leaked key to
   stopping publishing rather than changing it:
-  - The App is installed only on the target and granted only *Actions: read and write*.
+  - The App is installed only on repositories that meet these requirements, and granted only
+    *Actions: read and write*.
   - The secrets the target publishes with, such as signing keys, belong to an environment that
     only its default branch may use, never to the repository or the organisation, and the
     publishing job declares that environment.  GitHub enforces the environment's branch policy
