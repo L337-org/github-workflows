@@ -260,10 +260,24 @@ def test_the_install_step_warns_when_nothing_is_left_to_cache(stubs):
     archives = stubs / "archives" / "x"
     archives.mkdir(parents=True)
     plan = stubs / "plan"
+    plan.write_text("lintian 1.0-1 all\n")
+    result, _ = bash(
+        step(INSTALL), stubs, PACKAGES="lintian", KEY="k", HIT="false",
+        APT_ARCHIVES=archives, PLAN=plan,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"::warning::apt-install: no package file is left in {archives}, so nothing will be cached" in result.stdout
+
+
+def test_the_install_step_does_not_warn_when_the_image_has_every_package(stubs):
+    archives = stubs / "archives" / "x"
+    archives.mkdir(parents=True)
+    plan = stubs / "plan"
     plan.write_text("")
     result, _ = bash(
         step(INSTALL), stubs, PACKAGES="lintian", KEY="k", HIT="false",
         APT_ARCHIVES=archives, PLAN=plan,
     )
     assert result.returncode == 0, result.stderr
-    assert f"no package file is left in {archives}, so nothing will be cached" in result.stdout
+    assert "::warning::" not in result.stdout
+    assert "the image has every package already" in result.stdout
