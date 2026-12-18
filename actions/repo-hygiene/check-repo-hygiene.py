@@ -113,6 +113,11 @@ REPORTER = re.compile(
     r"(?:\./|L337-org/github-workflows/)\.github/workflows/slack-on-failure\.yaml(?:@|$)"
 )
 
+# A call to the shared workflow that re-runs jobs which got no runner.
+RERUNNER = re.compile(
+    r"(?:\./|L337-org/github-workflows/)\.github/workflows/rerun-without-runner\.yaml(?:@|$)"
+)
+
 # A call to either shared Slack workflow, each of which posts to the channel its caller names.
 SLACK_POSTER = re.compile(
     r"(?:\./|L337-org/github-workflows/)\.github/workflows/"
@@ -693,6 +698,79 @@ def check_slack_calls_take_channel_and_token(root, tracked, files):
     return slack_call_findings(workflow_documents(root, tracked))
 
 
+def rerun_call_findings(documents):
+    """The findings of check_rerun_calls_hold_back_the_post, over parsed workflows.
+
+    Args:
+        documents (list): `(repo-relative path, document)` pairs, as workflow_documents returns.
+
+    Returns:
+        list: The findings.
+    """
+    findings = []
+    for relative, document in documents:
+        jobs = document.get("jobs")
+        jobs = jobs if isinstance(jobs, dict) else {}
+        reruns = [
+            job for job, body in jobs.items()
+            if isinstance(body, dict) and isinstance(body.get("uses"), str) and RERUNNER.match(body["uses"])
+        ]
+        if not reruns:
+            continue
+        rerun = reruns[0]
+        given = jobs[rerun].get("with")
+        if not (isinstance(given, dict) and "attempts" in given):
+            findings.append(
+                f"{relative} job {rerun!r} calls rerun-without-runner without a `with: attempts:`, "
+                f"so GitHub refuses the call: give the number of re-runs allowed, such as 2"
+            )
+        granted = jobs[rerun].get("permissions")
+        if not (isinstance(granted, dict) and granted.get("actions") == "write"
+                and granted.get("checks") in ("read", "write")):
+            findings.append(
+                f"{relative} job {rerun!r} calls rerun-without-runner without granting "
+                f"`actions: write` and `checks: read` in its own `permissions:`, so GitHub refuses "
+                f"to start it and nothing is re-run or posted: grant both on that job"
+            )
+        for job, body in jobs.items():
+            if not (isinstance(body, dict) and isinstance(body.get("uses"), str)
+                    and REPORTER.match(body["uses"])):
+                continue
+            needs = body.get("needs")
+            needs = [needs] if isinstance(needs, str) else needs if isinstance(needs, list) else []
+            condition = body.get("if")
+            if rerun not in needs or not (isinstance(condition, str)
+                                          and f"needs.{rerun}.outputs.started" in condition
+                                          and "!cancelled()" in condition.replace(" ", "")):
+                findings.append(
+                    f"{relative} job {job!r} reports failures beside {rerun!r}, which re-runs jobs "
+                    f"that got no runner, without waiting for it: give it `needs: {rerun}` and "
+                    f"`if: ${{{{ !cancelled() && needs.{rerun}.outputs.started != 'true' }}}}`, so "
+                    f"a run being tried again is not posted and every other run still is"
+                )
+    return findings
+
+
+def check_rerun_calls_hold_back_the_post(root, tracked, files):
+    """A watcher that re-runs jobs which got no runner grants what that needs, and posts only otherwise.
+
+    The watcher only fires from the default branch, so a mistake here shows only once merged, as
+    a watcher that never starts or a post for every run that is about to be tried again.
+
+    Args:
+        root (pathlib.Path): repository root.
+        tracked (list): every tracked path, unfiltered.
+        files (list): the searchable-text subset.
+
+    Returns:
+        list: The findings.
+
+    Raises:
+        CannotEvaluate: A workflow could not be read or parsed, via workflow_documents.
+    """
+    return rerun_call_findings(workflow_documents(root, tracked))
+
+
 # Markdown links plus backtick-quoted paths, since a router routes both ways.
 ROUTED_LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)|`([^`]+\.md)`")
 
@@ -897,6 +975,7 @@ CHECKS = (
     ("every CI job is bounded", check_ci_jobs_are_bounded),
     ("failed runs are reported", check_failed_runs_are_reported),
     ("Slack calls name a channel and pass the token", check_slack_calls_take_channel_and_token),
+    ("Re-runs for want of a runner hold back the post", check_rerun_calls_hold_back_the_post),
     ("the instruction layer is intact", check_the_instruction_layer),
     ("the detail layer and the router agree", check_the_detail_layer_routing),
 )
