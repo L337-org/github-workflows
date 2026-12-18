@@ -29,10 +29,11 @@ NO_RUNNER = (
 GH = textwrap.dedent("""\
     #!/usr/bin/env bash
     printf '%s\\n' "$*" >> "$STUB_DIR/gh.calls"
-    path="" ; filter="" ; method=GET
+    path="" ; filter="" ; method=GET ; paginate=""
     while [ $# -gt 0 ]; do
       case "$1" in
         api) ;;
+        --paginate) paginate=1 ;;
         --jq) filter="$2"; shift ;;
         --method) method="$2"; shift ;;
         *) path="$1" ;;
@@ -43,6 +44,9 @@ GH = textwrap.dedent("""\
     if [ -e "$STUB_DIR/answers/$key.fail" ]; then cat "$STUB_DIR/answers/$key.fail" >&2; exit 1; fi
     body=$(cat "$STUB_DIR/answers/$key" 2>/dev/null || echo '{}')
     if [ -n "$filter" ]; then jq -r "$filter" <<<"$body"; else printf '%s' "$body"; fi
+    if [ -n "$paginate" ] && [ -e "$STUB_DIR/answers/$key.page2" ]; then
+      jq -r "$filter" < "$STUB_DIR/answers/$key.page2"
+    fi
 """)
 
 REPO = "L337-org/quaffed"
@@ -74,10 +78,17 @@ def answer(stubs, path, body, method="GET", fail=False):
     (stubs / "answers" / name).write_text(body if isinstance(body, str) else json.dumps(body))
 
 
-def jobs(stubs, *entries, attempt=1):
-    answer(stubs, f"repos/{REPO}/actions/runs/{RUN}/attempts/{attempt}/jobs?per_page=100", {
-        "jobs": [{"id": i, "name": n, "conclusion": c} for i, n, c in entries],
-    })
+def jobs(stubs, *entries, attempt=1, page2=()):
+    """Answer the jobs listing; each entry is (id, name, conclusion) or (id, name, conclusion, runner_id)."""
+    def listing(items):
+        return {"jobs": [
+            {"id": e[0], "name": e[1], "conclusion": e[2], "runner_id": e[3] if len(e) > 3 else None}
+            for e in items
+        ]}
+    path = f"repos/{REPO}/actions/runs/{RUN}/attempts/{attempt}/jobs?per_page=100"
+    answer(stubs, path, listing(entries))
+    if page2:
+        (stubs / "answers" / (key("GET", path) + ".page2")).write_text(json.dumps(listing(page2)))
 
 
 def notes(stubs, job_id, *messages):
@@ -149,6 +160,23 @@ def test_a_job_cancelled_for_another_reason_is_not_re_run(stubs):
     result, started, calls = run(stubs)
     assert started == "false" and "rerun-failed-jobs" not in calls
     assert "no sign that a runner was missing" in result.stdout
+
+
+def test_a_real_failure_on_a_later_page_stops_the_re_run(stubs):
+    jobs(stubs, (2, "Package / macOS archive", "cancelled"), page2=[(150, "Test 150", "failure")])
+    notes(stubs, 2, NO_RUNNER)
+    result, started, calls = run(stubs)
+    assert "--paginate" in calls
+    assert started == "false" and "rerun-failed-jobs" not in calls
+    assert "Test 150 in Release ended failure" in result.stdout
+
+
+def test_a_job_that_had_a_runner_is_not_re_run_even_with_the_phrase(stubs):
+    jobs(stubs, (2, "Package / macOS archive", "cancelled", 1000042904))
+    notes(stubs, 2, NO_RUNNER)
+    result, started, calls = run(stubs)
+    assert started == "false" and "rerun-failed-jobs" not in calls
+    assert "was cancelled after a runner took it" in result.stdout
 
 
 def test_one_job_without_the_sign_stops_the_re_run_of_all(stubs):
@@ -260,6 +288,8 @@ def watcher(rerun=None, slack=None):
     ({}, {"if": None}, ["without waiting for it"]),
     ({}, {"if": "${{ needs.rerun.outputs.started != 'true' }}"}, ["without waiting for it"]),
     ({}, {"if": "${{ !cancelled() }}"}, ["without waiting for it"]),
+    ({}, {"if": "${{ !cancelled() && needs.rerun.outputs.started == 'true' }}"}, ["without waiting for it"]),
+    ({}, {"if": "${{ !cancelled()&&needs.rerun.outputs.started!='true' }}"}, []),
 ])
 def test_hygiene_holds_the_watcher_wiring(rerun, slack, found):
     findings = load_hygiene().rerun_call_findings(watcher(rerun, slack))

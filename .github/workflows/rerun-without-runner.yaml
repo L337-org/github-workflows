@@ -1,15 +1,16 @@
 name: 'Re-run jobs that got no runner'
 
 # Called from a repository's watcher workflow, which is started by `workflow_run` when one of the
-# workflows it names completes.  A hosted runner pool can run short, macOS above all, and GitHub
-# then cancels a queued job with an annotation saying it "was not acquired by Runner of type
-# hosted even after multiple attempts".  Nothing ran, so nothing failed: the same job usually
+# workflows it names completes.  When a hosted runner pool runs short, GitHub cancels a queued
+# job with an annotation saying it "was not acquired by Runner of type hosted even after multiple
+# attempts".  Nothing ran, so nothing failed: the same job usually
 # gets a runner when started again.  This starts it again, so nobody has to.
 #
 # It re-runs only a run in which every job that did not succeed was cancelled that way.  A run
 # with any other failure is left alone, even alongside such a job, because re-running it would
-# repeat a real failure and hide it behind another attempt.  The annotation is the test rather
-# than the job having no runner, because a job cancelled by hand while queued has none either.
+# repeat a real failure and hide it behind another attempt.  The test is both that the job never
+# had a runner and that it carries the annotation: a job cancelled by hand while queued has no
+# runner either, and a job that ran could write that phrase into an annotation of its own.
 # Each run is re-run at most `attempts` times, after which it is reported like any other.
 #
 # It says whether it started a re-run in the `started` output, so the caller's Slack job can
@@ -72,9 +73,10 @@ jobs:
             exit 0
           fi
 
-          # Every job of this attempt that did not succeed, as id and conclusion.
-          if ! jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
-                        --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | "\(.id) \(.conclusion) \(.name)"' 2>&1); then
+          # Every job of this attempt that did not succeed, as id, conclusion, runner and name.
+          # Every page, because a real failure on a later page must still stop the re-run.
+          if ! jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+                        --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | "\(.id) \(.conclusion) \(.runner_id // 0) \(.name)"' 2>&1); then
             echo "::warning::Not re-run: the jobs of run $RUN_ID of $WORKFLOW could not be listed, so whether a runner was missing is not known: $jobs"
             exit 0
           fi
@@ -83,9 +85,13 @@ jobs:
             exit 0
           fi
 
-          while read -r id conclusion name; do
+          while read -r id conclusion runner name; do
             if [ "$conclusion" != cancelled ]; then
               echo "::notice::Not re-run: $name in $WORKFLOW ended $conclusion, which a missing runner does not explain (run $RUN_URL)."
+              exit 0
+            fi
+            if [ "$runner" != 0 ]; then
+              echo "::notice::Not re-run: $name in $WORKFLOW was cancelled after a runner took it (run $RUN_URL)."
               exit 0
             fi
             if ! notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2>&1); then

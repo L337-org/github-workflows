@@ -6,7 +6,7 @@ without a pull request in each.  See [Versions and releases](#versions-and-relea
 
 | Path | What it is | Call it as |
 |---|---|---|
-| `actions/repo-hygiene` | Composite action: the conventions every repository shares - no internal references, every CI job bounded, every failed run reported, every Slack post given a channel, the instruction layer intact, the detail layer routed. | a step, after `actions/checkout` |
+| `actions/repo-hygiene` | Composite action: the conventions every repository shares - no internal references, every CI job bounded, every failed run reported, every Slack post given a channel, every re-run for want of a runner held back from Slack, the instruction layer intact, the detail layer routed. | a step, after `actions/checkout` |
 | `actions/action-pins` | Composite action: every `uses:` names a 40-hex commit SHA, or a version tag of this repository. | a step, after `actions/checkout` |
 | `actions/release-preflight` | Composite action: fails a release that is not this organisation's, whose tag is not the declared version, or that should be marked pre-release and is not; outputs the version as Debian and Python write it. | a step, first in a workflow triggered by `release` |
 | `actions/release-attach` | Composite action: attaches built files to the release, replacing any an earlier failed run left, then checks the release serves each as built, and can then start a workflow in each of several repositories that pull releases. | a step, with `files:` |
@@ -407,8 +407,8 @@ jobs:
 
 ### Re-running jobs that got no runner
 
-A hosted runner pool can run short, macOS above all.  GitHub then cancels a job still queued with
-an annotation saying it "was not acquired by Runner of type hosted even after multiple attempts".
+When a hosted runner pool runs short, GitHub cancels a job still queued with an annotation
+saying it "was not acquired by Runner of type hosted even after multiple attempts".
 Nothing ran, so nothing failed, and the same job usually gets a runner when started again.  The
 watcher can start it again itself, and post only if that does not work:
 
@@ -431,8 +431,9 @@ jobs:
 ```
 
 - **What is re-run.**  A failed or cancelled run in which every job that did not succeed was
-  cancelled with that annotation, whatever the trigger.  The annotation is the test, not a
-  missing runner, because a job cancelled by hand while queued has no runner either.  GitHub's
+  cancelled before any runner took it, with that annotation, whatever the trigger.  Both are
+  the test: a job cancelled by hand while queued has no runner either, and a job that ran could
+  write the phrase into an annotation of its own.  GitHub's
   *re-run failed jobs* starts those jobs, and the jobs that depend on them, again.
 - **What is not.**  A run with any other failure, even beside a job that got no runner, because
   re-running it would repeat a real failure behind another attempt.  That run is posted as now.

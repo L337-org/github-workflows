@@ -739,9 +739,9 @@ def rerun_call_findings(documents):
             needs = body.get("needs")
             needs = [needs] if isinstance(needs, str) else needs if isinstance(needs, list) else []
             condition = body.get("if")
-            if rerun not in needs or not (isinstance(condition, str)
-                                          and f"needs.{rerun}.outputs.started" in condition
-                                          and "!cancelled()" in condition.replace(" ", "")):
+            squeezed = condition.replace(" ", "") if isinstance(condition, str) else ""
+            if rerun not in needs or not (f"needs.{rerun}.outputs.started!='true'" in squeezed
+                                          and "!cancelled()" in squeezed):
                 findings.append(
                     f"{relative} job {job!r} reports failures beside {rerun!r}, which re-runs jobs "
                     f"that got no runner, without waiting for it: give it `needs: {rerun}` and "
