@@ -570,6 +570,12 @@ def test_a_malformed_dispatch_target_attaches_nothing(stubs, field, value, messa
     assert calls == []
 
 
+def test_owners_differing_only_in_case_are_one_owner(stubs):
+    built(stubs, "x.deb", b"x")
+    env = {**DISPATCH, "DISPATCH_REPOSITORY": "L337-org/apt l337-org/homebrew-tap", "DISPATCH_WORKFLOW": "a.yaml b.yaml"}
+    result, _ = attach(stubs, "x.deb", **env)
+    assert result.returncode == 0, result.stderr
+
 
 def test_several_targets_are_split_for_one_token(stubs):
     built(stubs, "x.deb", b"x")
@@ -586,6 +592,8 @@ def test_several_targets_are_split_for_one_token(stubs):
     ("L337-org/apt L337-org/apt", "aggregate.yaml publish.yaml", "names L337-org/apt twice"),
     ("L337-org/apt tap", "aggregate.yaml publish.yaml", "dispatch-repository tap is not owner/name"),
     ("L337-org/apt L337-org/tap", "aggregate.yaml publish", "dispatch-workflow publish is not a workflow file name"),
+    (" \n ", " ", "dispatch-repository is only whitespace"),
+    ("L337-org/apt L337-org/APT", "aggregate.yaml publish.yaml", "names L337-org/APT twice"),
 ])
 def test_a_malformed_list_of_targets_attaches_nothing(stubs, repositories, workflows, message):
     built(stubs, "x.deb", b"x")
@@ -594,6 +602,7 @@ def test_a_malformed_list_of_targets_attaches_nothing(stubs, repositories, workf
     assert result.returncode == 1
     assert message in result.stderr
     assert calls == []
+
 
 # The dispatch itself, against a curl standing for GitHub's API.
 
@@ -702,7 +711,6 @@ def test_a_reply_naming_no_default_branch_is_not_dispatched_on(api):
     assert not any(call.startswith("POST") for call in calls)
 
 
-
 def test_each_target_is_started_in_order(api):
     result, calls = start(api, DISPATCH_REPOSITORY="L337-org/apt L337-org/homebrew-tap", DISPATCH_WORKFLOW="aggregate.yaml publish.yaml")
     assert result.returncode == 0, result.stderr
@@ -725,6 +733,7 @@ def test_a_failed_target_does_not_stop_the_next_but_fails_the_step(api):
     assert "reading L337-org/apt to find its default branch failed" in result.stderr
     assert "reading L337-org/homebrew-tap to find its default branch failed" in result.stderr
     assert calls == ["GET https://api.github.com/repos/L337-org/apt", "GET https://api.github.com/repos/L337-org/homebrew-tap"]
+
 
 def test_the_token_is_revoked(api):
     result, calls = run(ATTACH, api, REVOKE, DISPATCH_TOKEN="minted")

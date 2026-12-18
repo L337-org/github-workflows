@@ -91,6 +91,11 @@ runs:
         if (( given > 0 )); then
           read -ra repositories -d '' <<<"$DISPATCH_REPOSITORY" || true
           read -ra workflows -d '' <<<"$DISPATCH_WORKFLOW" || true
+          # Whitespace alone splits into no repository at all, which would mint a token for none.
+          if (( ${#repositories[@]} == 0 )); then
+            echo "::error::release-attach: dispatch-repository is only whitespace, so it names no repository, and nothing is attached" >&2
+            exit 1
+          fi
           if (( ${#repositories[@]} != ${#workflows[@]} )); then
             echo "::error::release-attach: dispatch-repository names ${#repositories[@]} repositories and dispatch-workflow ${#workflows[@]} workflows, but each repository needs one workflow, in the same order, so nothing is attached" >&2
             exit 1
@@ -106,18 +111,22 @@ runs:
               echo "::error::release-attach: dispatch-workflow $(printf %q "${workflows[$i]}") is not a workflow file name such as aggregate.yaml, so nothing is attached" >&2
               exit 1
             fi
-            # One token is minted for them all, and a token belongs to one owner.
-            if [ "${repository%%/*}" != "${repositories[0]%%/*}" ]; then
+            # One token is minted for them all, and a token belongs to one owner.  GitHub's names
+            # ignore case, so these comparisons do too.
+            owner="${repository%%/*}"
+            first="${repositories[0]%%/*}"
+            if [ "${owner,,}" != "${first,,}" ]; then
               echo "::error::release-attach: dispatch-repository names $repository and ${repositories[0]}, whose owners differ, and one token cannot start workflows for both, so nothing is attached" >&2
               exit 1
             fi
+            here="${repository#*/}"
             for name in "${names[@]+"${names[@]}"}"; do
-              if [ "$name" = "${repository#*/}" ]; then
+              if [ "${name,,}" = "${here,,}" ]; then
                 echo "::error::release-attach: dispatch-repository names $repository twice, so nothing is attached" >&2
                 exit 1
               fi
             done
-            names+=("${repository#*/}")
+            names+=("$here")
           done
           {
             echo "dispatch-owner=${repositories[0]%%/*}"
