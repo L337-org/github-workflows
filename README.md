@@ -451,8 +451,8 @@ jobs:
 - **The post waits for it.**  The Slack job needs the re-run job and skips a run being tried
   again.  `!cancelled()` keeps it posting when the re-run job fails or is skipped.
 - **When it cannot tell**, because the jobs, their annotations or the newer runs cannot be read,
-  it re-runs nothing, says why in its log, and the run is posted.  A re-run GitHub refuses fails the job,
-  with GitHub's answer, and the run is posted.
+  it re-runs nothing, says why in its log, and the run is posted.  A re-run GitHub refuses fails
+  the job, with GitHub's answer, and the run is posted.
 - **The re-run job needs** `actions: write` and `checks: read` on that job alone, or GitHub
   refuses to start it and nothing is posted either.  It is a separate workflow from the reporter
   for that reason: a caller that does not re-run keeps granting only `actions: read`.
