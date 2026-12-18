@@ -57,6 +57,10 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TRIGGER: ${{ github.event.workflow_run.event }}
           ATTEMPTS: ${{ inputs.attempts }}
         run: |
           set -euo pipefail
@@ -104,6 +108,19 @@ jobs:
             fi
             echo "$name got no runner."
           done <<<"$jobs"
+
+          # A newer run of the workflow on the same branch has replaced this one.  Re-running this
+          # one would re-check an older commit, and in a concurrency group with cancel-in-progress
+          # it would cancel the newer run.  Checked last, to keep the gap before the re-run small.
+          if ! newest=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$(jq -rn --arg b "$BRANCH" '$b|@uri')&event=$TRIGGER&per_page=1" \
+                          --jq '.workflow_runs[0].run_number // empty' 2>&1); then
+            echo "::warning::Not re-run: whether a newer run of $WORKFLOW on $BRANCH has replaced run $RUN_NUMBER could not be told: $newest"
+            exit 0
+          fi
+          if [ -n "$newest" ] && [ "$newest" -gt "$RUN_NUMBER" ]; then
+            echo "::notice::Not re-run: run $newest of $WORKFLOW on $BRANCH has replaced run $RUN_NUMBER (run $RUN_URL)."
+            exit 0
+          fi
 
           if ! out=$(gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" 2>&1); then
             echo "::error::Re-running the jobs of $WORKFLOW that got no runner (run $RUN_URL) failed: $out" >&2
