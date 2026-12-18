@@ -6,7 +6,7 @@ without a pull request in each.  See [Versions and releases](#versions-and-relea
 
 | Path | What it is | Call it as |
 |---|---|---|
-| `actions/repo-hygiene` | Composite action: the conventions every repository shares - no internal references, every CI job bounded, every failed run reported, every Slack post given a channel, the instruction layer intact, the detail layer routed. | a step, after `actions/checkout` |
+| `actions/repo-hygiene` | Composite action: the conventions every repository shares - no internal references, every CI job bounded, every failed run reported, every Slack post given a channel, every re-run for want of a runner held back from Slack, the instruction layer intact, the detail layer routed. | a step, after `actions/checkout` |
 | `actions/action-pins` | Composite action: every `uses:` names a 40-hex commit SHA, or a version tag of this repository. | a step, after `actions/checkout` |
 | `actions/release-preflight` | Composite action: fails a release that is not this organisation's, whose tag is not the declared version, or that should be marked pre-release and is not; outputs the version as Debian and Python write it. | a step, first in a workflow triggered by `release` |
 | `actions/release-attach` | Composite action: attaches built files to the release, replacing any an earlier failed run left, then checks the release serves each as built, and can then start a workflow in each of several repositories that pull releases. | a step, with `files:` |
@@ -15,6 +15,7 @@ without a pull request in each.  See [Versions and releases](#versions-and-relea
 | `actions/apt-install` | Composite action: installs packages from the runner image's apt sources, with the downloaded files cached and checked against the signed index, and each apt call bounded and retried. | a step, with `packages:` |
 | `.github/workflows/claude-review.yaml` | Reusable workflow: a code review by Claude, full on the first round and a delta of the new commits after that. | a job with `uses:` |
 | `.github/workflows/slack-on-failure.yaml` | Reusable workflow: posts a failed run to Slack, naming the workflow and its failed jobs and linking the run. | a job with `uses:`, in a workflow triggered by `workflow_run` |
+| `.github/workflows/rerun-without-runner.yaml` | Reusable workflow: re-runs a run whose only unfinished jobs were cancelled because no hosted runner took them, and says whether it did, so the failure is not posted. | a job with `uses:`, in a workflow triggered by `workflow_run`, beside the Slack reporter |
 | `.github/workflows/slack-on-pull-request.yaml` | Reusable workflow: posts a pull request that needs action to Slack - opened, reopened, or marked ready for review - and nothing else about it. | a job with `uses:`, in a workflow triggered by `pull_request` |
 
 ## Using them
@@ -403,6 +404,53 @@ jobs:
   triggers.  So a change to it is tested only once merged.
 - **The caller must grant** `actions: read` and `contents: read`, as the example does, or
   GitHub refuses to start the reporter's job and nothing is posted.
+
+### Re-running jobs that got no runner
+
+When a hosted runner pool runs short, GitHub cancels a job still queued with an annotation
+saying it "was not acquired by Runner of type hosted even after multiple attempts".
+Nothing ran, so nothing failed, and the same job usually gets a runner when started again.  The
+watcher can start it again itself, and post only if that does not work:
+
+```yaml
+jobs:
+  rerun:
+    name: Re-run jobs that got no runner
+    uses: L337-org/github-workflows/.github/workflows/rerun-without-runner.yaml@v2
+    permissions:
+      actions: write
+      checks: read
+    with:
+      attempts: 2
+  slack:
+    name: Report to Slack
+    needs: rerun
+    if: ${{ !cancelled() && needs.rerun.outputs.started != 'true' }}
+    uses: L337-org/github-workflows/.github/workflows/slack-on-failure.yaml@v2
+    # with: and secrets: as above
+```
+
+- **What is re-run.**  A failed or cancelled run in which every job that did not succeed was
+  cancelled before any runner took it, with that annotation, whatever the trigger.  Both are
+  the test: a job cancelled by hand while queued has no runner either, and a job that ran could
+  write the phrase into an annotation of its own.  GitHub's
+  *re-run failed jobs* starts those jobs, and the jobs that depend on them, again.
+- **What is not.**  A run with any other failure, even beside a job that got no runner, because
+  re-running it would repeat a real failure behind another attempt.  That run is posted as now.
+- **How often.**  At most `attempts` re-runs of a run after its first attempt, so 2 gives three
+  tries, each waiting as long as GitHub queues a job before cancelling it.  The run is posted
+  once they are spent.  0 turns re-running off.
+- **The post waits for it.**  The Slack job needs the re-run job and skips a run being tried
+  again.  `!cancelled()` keeps it posting when the re-run job fails or is skipped.
+- **When it cannot tell**, because the jobs or their annotations cannot be read, it re-runs
+  nothing, says why in its log, and the run is posted.  A re-run GitHub refuses fails the job,
+  with GitHub's answer, and the run is posted.
+- **The re-run job needs** `actions: write` and `checks: read` on that job alone, or GitHub
+  refuses to start it and nothing is posted either.  It is a separate workflow from the reporter
+  for that reason: a caller that does not re-run keeps granting only `actions: read`.
+- **The hygiene check holds the wiring**: a watcher calling this without `attempts`, without the
+  two permissions on that job, or with a Slack job that does not need it and skip what it
+  re-runs, fails.
 
 ## Announcing pull requests to Slack
 

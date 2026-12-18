@@ -1,0 +1,113 @@
+name: 'Re-run jobs that got no runner'
+
+# Called from a repository's watcher workflow, which is started by `workflow_run` when one of the
+# workflows it names completes.  When a hosted runner pool runs short, GitHub cancels a queued
+# job with an annotation saying it "was not acquired by Runner of type hosted even after multiple
+# attempts".  Nothing ran, so nothing failed: the same job usually
+# gets a runner when started again.  This starts it again, so nobody has to.
+#
+# It re-runs only a run in which every job that did not succeed was cancelled that way.  A run
+# with any other failure is left alone, even alongside such a job, because re-running it would
+# repeat a real failure and hide it behind another attempt.  The test is both that the job never
+# had a runner and that it carries the annotation: a job cancelled by hand while queued has no
+# runner either, and a job that ran could write that phrase into an annotation of its own.
+# Each run is re-run at most `attempts` times, after which it is reported like any other.
+#
+# It says whether it started a re-run in the `started` output, so the caller's Slack job can
+# skip posting a run that is being tried again.  If it cannot tell - the jobs or their
+# annotations cannot be read - it starts nothing and says so, and the run is reported.
+on:
+  workflow_call:
+    inputs:
+      attempts:
+        description: 'How many times a run may be re-run for want of a runner, after its first attempt.  0 turns re-running off.'
+        type: number
+        required: true
+    outputs:
+      started:
+        description: '`true` if a re-run was started, so the run is not yet finished; otherwise `false`.'
+        value: ${{ jobs.rerun.outputs.started }}
+
+jobs:
+  rerun:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.action == 'completed' &&
+       contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion))
+    runs-on: [ubuntu-latest]
+    name: Re-run jobs that got no runner
+    timeout-minutes: 5
+    # The caller must grant both, or GitHub refuses to start this job.
+    permissions:
+      # To list the run's jobs and read their annotations, and to re-run them.
+      actions: write
+      # The annotations are on the jobs' check runs.
+      checks: read
+    outputs:
+      # Set by the step only once it has started a re-run, so every other ending reads as false.
+      started: ${{ steps.rerun.outputs.started || 'false' }}
+    steps:
+      - name: Re-run the run if only a missing runner stopped it
+        id: rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          ATTEMPTS: ${{ inputs.attempts }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != workflow_run ]; then
+            echo "::error::This workflow re-runs a run that \`workflow_run\` names, and was called from a \`$EVENT_NAME\` event.  Call it from a workflow triggered by \`workflow_run\`." >&2
+            exit 1
+          fi
+          if ! [[ "$ATTEMPTS" =~ ^[0-9]+$ ]]; then
+            echo "::error::attempts is $ATTEMPTS, which is not a whole number of re-runs.  Pass one in the caller's \`with: attempts:\`." >&2
+            exit 1
+          fi
+          if [ "$RUN_ATTEMPT" -gt "$ATTEMPTS" ]; then
+            echo "::notice::Not re-run: attempt $RUN_ATTEMPT of $WORKFLOW (run $RUN_URL) is past the $ATTEMPTS re-run(s) allowed."
+            exit 0
+          fi
+
+          # Every job of this attempt that did not succeed, as id, conclusion, runner and name.
+          # Every page, because a real failure on a later page must still stop the re-run.
+          if ! jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+                        --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | "\(.id) \(.conclusion) \(.runner_id // 0) \(.name)"' 2>&1); then
+            echo "::warning::Not re-run: the jobs of run $RUN_ID of $WORKFLOW could not be listed, so whether a runner was missing is not known: $jobs"
+            exit 0
+          fi
+          if [ -z "$jobs" ]; then
+            echo "::notice::Not re-run: no job of run $RUN_ID of $WORKFLOW failed or was cancelled."
+            exit 0
+          fi
+
+          while read -r id conclusion runner name; do
+            if [ "$conclusion" != cancelled ]; then
+              echo "::notice::Not re-run: $name in $WORKFLOW ended $conclusion, which a missing runner does not explain (run $RUN_URL)."
+              exit 0
+            fi
+            if [ "$runner" != 0 ]; then
+              echo "::notice::Not re-run: $name in $WORKFLOW was cancelled after a runner took it (run $RUN_URL)."
+              exit 0
+            fi
+            if ! notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' 2>&1); then
+              echo "::warning::Not re-run: the annotations of $name in $WORKFLOW could not be read, so whether a runner was missing is not known: $notes"
+              exit 0
+            fi
+            if ! grep -Fq 'was not acquired by Runner' <<<"$notes"; then
+              echo "::notice::Not re-run: $name in $WORKFLOW was cancelled with no sign that a runner was missing (run $RUN_URL)."
+              exit 0
+            fi
+            echo "$name got no runner."
+          done <<<"$jobs"
+
+          if ! out=$(gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" 2>&1); then
+            echo "::error::Re-running the jobs of $WORKFLOW that got no runner (run $RUN_URL) failed: $out" >&2
+            exit 1
+          fi
+          echo "started=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::Re-ran the jobs of $WORKFLOW that got no runner (run $RUN_URL), as attempt $((RUN_ATTEMPT + 1))."
