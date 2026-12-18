@@ -51,6 +51,9 @@ GH = textwrap.dedent("""\
 
 REPO = "L337-org/quaffed"
 RUN = "123"
+RUN_NUMBER = "40"
+WORKFLOW_ID = "7"
+NEWEST = f"repos/{REPO}/actions/workflows/{WORKFLOW_ID}/runs?branch=feature%2Fx&event=push&per_page=1"
 
 
 def key(method, path):
@@ -95,7 +98,7 @@ def notes(stubs, job_id, *messages):
     answer(stubs, f"repos/{REPO}/check-runs/{job_id}/annotations", [{"message": m} for m in messages])
 
 
-def run(stubs, attempts="2", attempt="1", event="workflow_run"):
+def run(stubs, attempts="2", attempt="1", event="workflow_run", trigger="push"):
     output = stubs / "output"
     output.write_text("")
     env = {
@@ -110,6 +113,10 @@ def run(stubs, attempts="2", attempt="1", event="workflow_run"):
         "RUN_ATTEMPT": attempt,
         "RUN_URL": f"https://github.com/{REPO}/actions/runs/{RUN}",
         "ATTEMPTS": attempts,
+        "RUN_NUMBER": RUN_NUMBER,
+        "WORKFLOW_ID": WORKFLOW_ID,
+        "BRANCH": "feature/x",
+        "TRIGGER": trigger,
     }
     result = subprocess.run(
         ["bash", "-c", step_script()], env=env, capture_output=True, text=True, timeout=30,
@@ -177,6 +184,44 @@ def test_a_job_that_had_a_runner_is_not_re_run_even_with_the_phrase(stubs):
     result, started, calls = run(stubs)
     assert started == "false" and "rerun-failed-jobs" not in calls
     assert "was cancelled after a runner took it" in result.stdout
+
+
+@pytest.mark.parametrize("newest, expected", [("41", "false"), ("40", "true"), (None, "true")])
+def test_a_run_a_newer_one_has_replaced_is_not_re_run(stubs, newest, expected):
+    jobs(stubs, (2, "Package / macOS archive", "cancelled"))
+    notes(stubs, 2, NO_RUNNER)
+    answer(stubs, NEWEST, {"workflow_runs": [{"run_number": int(newest)}] if newest else []})
+    result, started, calls = run(stubs)
+    assert NEWEST in calls
+    assert started == expected and (("rerun-failed-jobs" in calls) == (expected == "true"))
+    if expected == "false":
+        assert "run 41 of Release on feature/x has replaced run 40" in result.stdout
+
+
+@pytest.mark.parametrize("trigger", ["workflow_dispatch", "schedule", "release"])
+def test_a_newer_run_does_not_stop_the_re_run_of_other_triggers(stubs, trigger):
+    jobs(stubs, (2, "Package / macOS archive", "cancelled"))
+    notes(stubs, 2, NO_RUNNER)
+    result, started, calls = run(stubs, trigger=trigger)
+    assert "actions/workflows" not in calls
+    assert started == "true" and "rerun-failed-jobs" in calls
+
+
+def test_a_pull_request_run_a_newer_one_has_replaced_is_not_re_run(stubs):
+    jobs(stubs, (2, "Test (macos-latest)", "cancelled"))
+    notes(stubs, 2, NO_RUNNER)
+    answer(stubs, NEWEST.replace("event=push", "event=pull_request"), {"workflow_runs": [{"run_number": 41}]})
+    result, started, calls = run(stubs, trigger="pull_request")
+    assert started == "false" and "rerun-failed-jobs" not in calls
+
+
+def test_a_run_whose_replacement_cannot_be_told_is_not_re_run(stubs):
+    jobs(stubs, (2, "Package / macOS archive", "cancelled"))
+    notes(stubs, 2, NO_RUNNER)
+    answer(stubs, NEWEST, "HTTP 502", fail=True)
+    result, started, calls = run(stubs)
+    assert started == "false" and "rerun-failed-jobs" not in calls
+    assert "could not be told: HTTP 502" in result.stdout
 
 
 def test_one_job_without_the_sign_stops_the_re_run_of_all(stubs):
