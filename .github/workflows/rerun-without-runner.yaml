@@ -11,11 +11,15 @@ name: 'Re-run jobs that got no runner'
 # repeat a real failure and hide it behind another attempt.  The test is both that the job never
 # had a runner and that it carries the annotation: a job cancelled by hand while queued has no
 # runner either, and a job that ran could write that phrase into an annotation of its own.
-# Each run is re-run at most `attempts` times, after which it is reported like any other.
+# Nor is a push or pull-request run that a newer run of the same workflow and branch has
+# replaced, because re-running it would check an older commit again and, in a concurrency group
+# that cancels a run in progress, cancel the newer one.  Each run is re-run at most `attempts`
+# times, after which it is reported like any other.
 #
 # It says whether it started a re-run in the `started` output, so the caller's Slack job can
-# skip posting a run that is being tried again.  If it cannot tell - the jobs or their
-# annotations cannot be read - it starts nothing and says so, and the run is reported.
+# skip posting a run that is being tried again.  If it cannot tell - the jobs, their
+# annotations or the newer runs cannot be read - it starts nothing and says so, and the run is
+# reported.
 on:
   workflow_call:
     inputs:
@@ -111,8 +115,14 @@ jobs:
 
           # A newer run of the workflow on the same branch has replaced this one.  Re-running this
           # one would re-check an older commit, and in a concurrency group with cancel-in-progress
-          # it would cancel the newer run.  Checked last, to keep the gap before the re-run small.
-          if ! newest=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$(jq -rn --arg b "$BRANCH" '$b|@uri')&event=$TRIGGER&per_page=1" \
+          # it would cancel the newer run.  Only for a push or a pull request, the triggers whose
+          # newer run checks newer code: a later dispatch may carry other inputs, and a later
+          # scheduled run does not make an earlier one's work redundant.  Checked last, to keep
+          # the gap before the re-run small.
+          newest=
+          if [[ "$TRIGGER" != push && "$TRIGGER" != pull_request ]]; then
+            :
+          elif ! newest=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$(jq -rn --arg b "$BRANCH" '$b|@uri')&event=$TRIGGER&per_page=1" \
                           --jq '.workflow_runs[0].run_number // empty' 2>&1); then
             echo "::warning::Not re-run: whether a newer run of $WORKFLOW on $BRANCH has replaced run $RUN_NUMBER could not be told: $newest"
             exit 0

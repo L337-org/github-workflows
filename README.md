@@ -437,9 +437,11 @@ jobs:
   *re-run failed jobs* starts those jobs, and the jobs that depend on them, again.
 - **What is not.**  A run with any other failure, even beside a job that got no runner, because
   re-running it would repeat a real failure behind another attempt.  That run is posted as now.
-  Nor a run that a newer run of the same workflow, branch and trigger has replaced: re-running it
-  would check an older commit again, and where the workflow's concurrency group cancels a run in
-  progress it would cancel the newer one.  The reporter then treats it as any replaced run, and
+  Nor a push or pull-request run that a newer run of the same workflow, branch and trigger has
+  replaced: re-running it would check an older commit again, and where the workflow's concurrency
+  group cancels a run in progress it would cancel the newer one.  Other triggers are re-run
+  whatever followed them, since a later dispatch may carry other inputs and a later scheduled run
+  does not make an earlier one redundant.  The reporter then treats it as any replaced run, and
   does not post it if it was cancelled.
 - **Accepted limitation:** a newer run that starts in the moment between that check and the
   re-run is not seen, so the race is narrowed rather than closed.
@@ -448,8 +450,8 @@ jobs:
   once they are spent.  0 turns re-running off.
 - **The post waits for it.**  The Slack job needs the re-run job and skips a run being tried
   again.  `!cancelled()` keeps it posting when the re-run job fails or is skipped.
-- **When it cannot tell**, because the jobs, their annotations or the newer runs cannot be read, it re-runs
-  nothing, says why in its log, and the run is posted.  A re-run GitHub refuses fails the job,
+- **When it cannot tell**, because the jobs, their annotations or the newer runs cannot be read,
+  it re-runs nothing, says why in its log, and the run is posted.  A re-run GitHub refuses fails the job,
   with GitHub's answer, and the run is posted.
 - **The re-run job needs** `actions: write` and `checks: read` on that job alone, or GitHub
   refuses to start it and nothing is posted either.  It is a separate workflow from the reporter
