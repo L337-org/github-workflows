@@ -529,7 +529,7 @@ def test_with_every_dispatch_input_the_target_is_split_for_the_token(stubs):
     result, _ = attach(stubs, "x.deb", **DISPATCH)
     assert result.returncode == 0, result.stderr
     assert served(stubs) == {"x.deb": b"x"}
-    assert step_outputs(stubs) == {"dispatch-owner": "L337-org", "dispatch-name": "apt"}
+    assert step_outputs(stubs) == {"dispatch-owner": "L337-org", "dispatch-names": "apt"}
 
 
 @pytest.mark.parametrize("empty, named", [
@@ -556,7 +556,8 @@ def test_every_empty_dispatch_input_is_named_at_once(stubs):
 @pytest.mark.parametrize("field, value, message", [
     ("DISPATCH_REPOSITORY", "apt", "dispatch-repository apt is not owner/name"),
     ("DISPATCH_REPOSITORY", "L337-org/apt/x", "is not owner/name"),
-    ("DISPATCH_REPOSITORY", "L337-org/a pt", "is not owner/name"),
+    # Whitespace separates repositories, so a name holding a space reads as two.
+    ("DISPATCH_REPOSITORY", "L337-org/a pt", "names 2 repositories and dispatch-workflow 1 workflows"),
     ("DISPATCH_WORKFLOW", "aggregate", "dispatch-workflow aggregate is not a workflow file name"),
     ("DISPATCH_WORKFLOW", "../x.yaml", "is not a workflow file name"),
     ("DISPATCH_WORKFLOW", "a/b.yml", "is not a workflow file name"),
@@ -564,6 +565,40 @@ def test_every_empty_dispatch_input_is_named_at_once(stubs):
 def test_a_malformed_dispatch_target_attaches_nothing(stubs, field, value, message):
     built(stubs, "x.deb", b"x")
     result, calls = attach(stubs, "x.deb", **{**DISPATCH, field: value})
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert calls == []
+
+
+def test_owners_differing_only_in_case_are_one_owner(stubs):
+    built(stubs, "x.deb", b"x")
+    env = {**DISPATCH, "DISPATCH_REPOSITORY": "L337-org/apt l337-org/homebrew-tap", "DISPATCH_WORKFLOW": "a.yaml b.yaml"}
+    result, _ = attach(stubs, "x.deb", **env)
+    assert result.returncode == 0, result.stderr
+
+
+def test_several_targets_are_split_for_one_token(stubs):
+    built(stubs, "x.deb", b"x")
+    env = {**DISPATCH, "DISPATCH_REPOSITORY": "L337-org/apt\n L337-org/homebrew-tap", "DISPATCH_WORKFLOW": "aggregate.yaml publish.yaml"}
+    result, _ = attach(stubs, "x.deb", **env)
+    assert result.returncode == 0, result.stderr
+    assert step_outputs(stubs) == {"dispatch-owner": "L337-org", "dispatch-names": "apt,homebrew-tap"}
+
+
+@pytest.mark.parametrize("repositories, workflows, message", [
+    ("L337-org/apt L337-org/homebrew-tap", "aggregate.yaml", "names 2 repositories and dispatch-workflow 1 workflows"),
+    ("L337-org/apt", "aggregate.yaml publish.yaml", "names 1 repositories and dispatch-workflow 2 workflows"),
+    ("L337-org/apt other/homebrew-tap", "aggregate.yaml publish.yaml", "whose owners differ"),
+    ("L337-org/apt L337-org/apt", "aggregate.yaml publish.yaml", "names L337-org/apt twice"),
+    ("L337-org/apt tap", "aggregate.yaml publish.yaml", "dispatch-repository tap is not owner/name"),
+    ("L337-org/apt L337-org/tap", "aggregate.yaml publish", "dispatch-workflow publish is not a workflow file name"),
+    (" \n ", " ", "dispatch-repository is only whitespace"),
+    ("L337-org/apt L337-org/APT", "aggregate.yaml publish.yaml", "names L337-org/APT twice"),
+])
+def test_a_malformed_list_of_targets_attaches_nothing(stubs, repositories, workflows, message):
+    built(stubs, "x.deb", b"x")
+    env = {**DISPATCH, "DISPATCH_REPOSITORY": repositories, "DISPATCH_WORKFLOW": workflows}
+    result, calls = attach(stubs, "x.deb", **env)
     assert result.returncode == 1
     assert message in result.stderr
     assert calls == []
@@ -609,7 +644,7 @@ API = textwrap.dedent("""\
     esac
 """)
 
-START = "Start the workflow in the dispatch repository"
+START = "Start the workflow in each dispatch repository"
 REVOKE = "Revoke the dispatch token"
 
 
@@ -676,6 +711,30 @@ def test_a_reply_naming_no_default_branch_is_not_dispatched_on(api):
     assert not any(call.startswith("POST") for call in calls)
 
 
+def test_each_target_is_started_in_order(api):
+    result, calls = start(api, DISPATCH_REPOSITORY="L337-org/apt L337-org/homebrew-tap", DISPATCH_WORKFLOW="aggregate.yaml publish.yaml")
+    assert result.returncode == 0, result.stderr
+    assert calls == [
+        "GET https://api.github.com/repos/L337-org/apt",
+        "POST https://api.github.com/repos/L337-org/apt/actions/workflows/aggregate.yaml/dispatches",
+        "GET https://api.github.com/repos/L337-org/homebrew-tap",
+        "POST https://api.github.com/repos/L337-org/homebrew-tap/actions/workflows/publish.yaml/dispatches",
+    ]
+
+
+def test_a_failed_target_does_not_stop_the_next_but_fails_the_step(api):
+    result, calls = start(
+        api,
+        DISPATCH_REPOSITORY="L337-org/apt L337-org/homebrew-tap",
+        DISPATCH_WORKFLOW="aggregate.yaml publish.yaml",
+        STUB_REPO_FAIL='{"message": "Not Found"}',
+    )
+    assert result.returncode == 1
+    assert "reading L337-org/apt to find its default branch failed" in result.stderr
+    assert "reading L337-org/homebrew-tap to find its default branch failed" in result.stderr
+    assert calls == ["GET https://api.github.com/repos/L337-org/apt", "GET https://api.github.com/repos/L337-org/homebrew-tap"]
+
+
 def test_the_token_is_revoked(api):
     result, calls = run(ATTACH, api, REVOKE, DISPATCH_TOKEN="minted")
     assert result.returncode == 0, result.stderr
@@ -698,13 +757,13 @@ def steps_by_name():
 
 def test_the_token_is_minted_for_the_target_alone_with_actions_write_alone():
     steps = steps_by_name()
-    token = steps["Mint a token that can start the workflow in the dispatch repository"]
+    token = steps["Mint a token that can start the workflow in each dispatch repository"]
     assert token["uses"].startswith("actions/create-github-app-token@")
     assert token["with"] == {
         "client-id": "${{ inputs.dispatch-app-id }}",
         "private-key": "${{ inputs.dispatch-private-key }}",
         "owner": "${{ steps.attach.outputs.dispatch-owner }}",
-        "repositories": "${{ steps.attach.outputs.dispatch-name }}",
+        "repositories": "${{ steps.attach.outputs.dispatch-names }}",
         "permission-actions": "write",
         "skip-token-revoke": True,
     }
@@ -716,7 +775,7 @@ def test_the_token_is_minted_for_the_target_alone_with_actions_write_alone():
 def test_the_dispatch_runs_only_when_asked_for_and_the_revocation_whatever_happened():
     steps = steps_by_name()
     asked = "inputs.dispatch-repository != ''"
-    assert steps["Mint a token that can start the workflow in the dispatch repository"]["if"] == asked
+    assert steps["Mint a token that can start the workflow in each dispatch repository"]["if"] == asked
     assert steps[START]["if"] == asked
     assert steps[REVOKE]["if"] == "always() && steps.dispatch-token.outputs.token != ''"
     assert "if" not in steps[ATTACH_STEP]

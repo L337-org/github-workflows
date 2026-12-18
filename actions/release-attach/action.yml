@@ -21,11 +21,11 @@ description: 'Attach built files to the release that started the run, replacing 
 # is found by the name served_as predicts from the renamings seen so far.  A prediction GitHub
 # contradicts is warned about, naming both, because the collision check relies on it.
 #
-# A repository that publishes through a pulling package repository, such as the apt aggregator,
-# can start that repository's workflow once its files are attached and checked, rather than
-# waiting for its schedule.  The credential is a GitHub App installed only on such repositories, and
-# the token minted from it is limited to actions: write on that one repository, which can start
-# a workflow but not push.  That alone does not keep a leaked key from changing what is
+# A repository that publishes through pulling package repositories, such as the apt aggregator,
+# can start each one's workflow once its files are attached and checked, rather than waiting for
+# its schedule.  The credential is a GitHub App installed only on such repositories, and the token
+# minted from it is limited to actions: write on the repositories named, which can start a
+# workflow but not push.  That alone does not keep a leaked key from changing what is
 # published, because a dispatch names its ref; the README's dispatch section lists what the
 # target must also satisfy.
 # Inputs are checked before anything is attached, so a half-given dispatch attaches nothing.
@@ -44,15 +44,15 @@ inputs:
     required: false
     default: ${{ github.token }}
   dispatch-repository:
-    description: 'The repository, as owner/name, whose workflow to start once the files are attached and checked, such as L337-org/apt.  Nothing is started by default.  With it, dispatch-workflow, dispatch-app-id and dispatch-private-key are all required.'
+    description: 'The repository, as owner/name, whose workflow to start once the files are attached and checked, such as L337-org/apt; or several, separated by any whitespace, all with the same owner.  Nothing is started by default.  With it, dispatch-workflow, dispatch-app-id and dispatch-private-key are all required.'
     required: false
     default: ''
   dispatch-workflow:
-    description: 'The file name of the workflow to start in dispatch-repository, such as aggregate.yaml.  It must have a workflow_dispatch trigger, and is started on that repository''s default branch.'
+    description: 'The file name of the workflow to start in dispatch-repository, such as aggregate.yaml; with several repositories, one for each, separated by any whitespace, in the same order.  It must have a workflow_dispatch trigger, and is started on that repository''s default branch.'
     required: false
     default: ''
   dispatch-app-id:
-    description: 'The client ID or the numeric App ID of a GitHub App installed on dispatch-repository with actions: write.'
+    description: 'The client ID or the numeric App ID of a GitHub App installed on each dispatch-repository with actions: write.'
     required: false
     default: ''
   dispatch-private-key:
@@ -89,17 +89,48 @@ runs:
           exit 1
         fi
         if (( given > 0 )); then
-          if [[ ! "$DISPATCH_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "::error::release-attach: dispatch-repository $(printf %q "$DISPATCH_REPOSITORY") is not owner/name, so nothing is attached" >&2
+          read -ra repositories -d '' <<<"$DISPATCH_REPOSITORY" || true
+          read -ra workflows -d '' <<<"$DISPATCH_WORKFLOW" || true
+          # Whitespace alone splits into no repository at all, which would mint a token for none.
+          if (( ${#repositories[@]} == 0 )); then
+            echo "::error::release-attach: dispatch-repository is only whitespace, so it names no repository, and nothing is attached" >&2
             exit 1
           fi
-          if [[ ! "$DISPATCH_WORKFLOW" =~ ^[A-Za-z0-9_.-]+\.ya?ml$ ]]; then
-            echo "::error::release-attach: dispatch-workflow $(printf %q "$DISPATCH_WORKFLOW") is not a workflow file name such as aggregate.yaml, so nothing is attached" >&2
+          if (( ${#repositories[@]} != ${#workflows[@]} )); then
+            echo "::error::release-attach: dispatch-repository names ${#repositories[@]} repositories and dispatch-workflow ${#workflows[@]} workflows, but each repository needs one workflow, in the same order, so nothing is attached" >&2
             exit 1
           fi
+          names=()
+          for i in "${!repositories[@]}"; do
+            repository="${repositories[$i]}"
+            if [[ ! "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+              echo "::error::release-attach: dispatch-repository $(printf %q "$repository") is not owner/name, so nothing is attached" >&2
+              exit 1
+            fi
+            if [[ ! "${workflows[$i]}" =~ ^[A-Za-z0-9_.-]+\.ya?ml$ ]]; then
+              echo "::error::release-attach: dispatch-workflow $(printf %q "${workflows[$i]}") is not a workflow file name such as aggregate.yaml, so nothing is attached" >&2
+              exit 1
+            fi
+            # One token is minted for them all, and a token belongs to one owner.  GitHub's names
+            # ignore case, so these comparisons do too.
+            owner="${repository%%/*}"
+            first="${repositories[0]%%/*}"
+            if [ "${owner,,}" != "${first,,}" ]; then
+              echo "::error::release-attach: dispatch-repository names $repository and ${repositories[0]}, whose owners differ, and one token cannot start workflows for both, so nothing is attached" >&2
+              exit 1
+            fi
+            here="${repository#*/}"
+            for name in "${names[@]+"${names[@]}"}"; do
+              if [ "${name,,}" = "${here,,}" ]; then
+                echo "::error::release-attach: dispatch-repository names $repository twice, so nothing is attached" >&2
+                exit 1
+              fi
+            done
+            names+=("$here")
+          done
           {
-            echo "dispatch-owner=${DISPATCH_REPOSITORY%%/*}"
-            echo "dispatch-name=${DISPATCH_REPOSITORY#*/}"
+            echo "dispatch-owner=${repositories[0]%%/*}"
+            echo "dispatch-names=$(IFS=,; echo "${names[*]}")"
           } >>"$GITHUB_OUTPUT"
         fi
 
@@ -234,9 +265,9 @@ runs:
           echo "release-attach: $(described "$name" "${served[$i]}") served as built"
         done
 
-    # Minted only once the files are attached and checked, for the target repository alone and
+    # Minted only once the files are attached and checked, for the target repositories alone and
     # actions: write alone, whatever else the App is ever granted.
-    - name: Mint a token that can start the workflow in the dispatch repository
+    - name: Mint a token that can start the workflow in each dispatch repository
       id: dispatch-token
       if: inputs.dispatch-repository != ''
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -246,11 +277,13 @@ runs:
         client-id: ${{ inputs.dispatch-app-id }}
         private-key: ${{ inputs.dispatch-private-key }}
         owner: ${{ steps.attach.outputs.dispatch-owner }}
-        repositories: ${{ steps.attach.outputs.dispatch-name }}
+        repositories: ${{ steps.attach.outputs.dispatch-names }}
         permission-actions: write
         skip-token-revoke: true
 
-    - name: Start the workflow in the dispatch repository
+    # Each target is started even when an earlier one failed, so one refusal does not leave the
+    # others waiting for their schedules; the step fails at the end if any did.
+    - name: Start the workflow in each dispatch repository
       if: inputs.dispatch-repository != ''
       shell: bash
       env:
@@ -259,10 +292,6 @@ runs:
         DISPATCH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
       run: |
         reply="$RUNNER_TEMP/release-attach-dispatch.json"
-        # The files are attached by now, so every failure says so, and points at starting the
-        # workflow by hand: a re-run of a job that also builds replaces the attached files
-        # unless the build is byte-for-byte reproducible.
-        after="the release's files are attached and checked, so start $DISPATCH_WORKFLOW in $DISPATCH_REPOSITORY by hand; re-running this job also works, but replaces the files unless the build is reproducible"
         # The API version is pinned, because what the dispatch replies with depends on it.
         api() {
           curl --fail-with-body --silent --show-error --max-time 60 \
@@ -271,28 +300,44 @@ runs:
             -H "X-GitHub-Api-Version: 2022-11-28" \
             --output "$reply" --write-out '%{http_code}' "$@"
         }
-        # The workflow runs on the target's default branch, read rather than assumed.
-        if ! api "https://api.github.com/repos/$DISPATCH_REPOSITORY" >/dev/null; then
-          echo "::error::release-attach: reading $DISPATCH_REPOSITORY to find its default branch failed, so $DISPATCH_WORKFLOW was not started; GitHub said: $(cat "$reply" 2>/dev/null); $after" >&2
-          exit 1
-        fi
-        branch="$(jq -r '.default_branch // empty' "$reply" 2>/dev/null || true)"
-        if [ -z "$branch" ]; then
-          echo "::error::release-attach: GitHub's reply for $DISPATCH_REPOSITORY names no default branch, so $DISPATCH_WORKFLOW was not started; it said: $(cat "$reply" 2>/dev/null); $after" >&2
-          exit 1
-        fi
-        if ! status="$(api --request POST --data "$(jq -cn --arg ref "$branch" '{ref: $ref, return_run_details: true}')" \
-          "https://api.github.com/repos/$DISPATCH_REPOSITORY/actions/workflows/$DISPATCH_WORKFLOW/dispatches")"; then
-          echo "::error::release-attach: starting $DISPATCH_WORKFLOW on $branch in $DISPATCH_REPOSITORY failed; GitHub said: $(cat "$reply" 2>/dev/null); $after.  A 403 or 404 can mean the App is not installed on $DISPATCH_REPOSITORY or lacks actions: write" >&2
-          exit 1
-        fi
-        # return_run_details asks for a 200 naming the run; a 204 without it is still a start.
-        run_url="$(jq -r '.html_url // empty' "$reply" 2>/dev/null || true)"
-        if [ -n "$run_url" ]; then
-          echo "release-attach: started $DISPATCH_WORKFLOW on $branch in $DISPATCH_REPOSITORY: $run_url"
-        else
-          echo "release-attach: GitHub accepted the start of $DISPATCH_WORKFLOW on $branch in $DISPATCH_REPOSITORY (HTTP $status) without naming the run; see its Actions tab"
-        fi
+        # Starts one workflow, or says why not and returns non-zero.
+        start() {
+          local repository=$1 workflow=$2 branch status run_url
+          # The files are attached by now, so every failure says so, and points at starting the
+          # workflow by hand: a re-run of a job that also builds replaces the attached files
+          # unless the build is byte-for-byte reproducible.
+          local after="the release's files are attached and checked, so start $workflow in $repository by hand; re-running this job also works, but replaces the files unless the build is reproducible"
+          # The workflow runs on the target's default branch, read rather than assumed.
+          if ! api "https://api.github.com/repos/$repository" >/dev/null; then
+            echo "::error::release-attach: reading $repository to find its default branch failed, so $workflow was not started; GitHub said: $(cat "$reply" 2>/dev/null); $after" >&2
+            return 1
+          fi
+          branch="$(jq -r '.default_branch // empty' "$reply" 2>/dev/null || true)"
+          if [ -z "$branch" ]; then
+            echo "::error::release-attach: GitHub's reply for $repository names no default branch, so $workflow was not started; it said: $(cat "$reply" 2>/dev/null); $after" >&2
+            return 1
+          fi
+          if ! status="$(api --request POST --data "$(jq -cn --arg ref "$branch" '{ref: $ref, return_run_details: true}')" \
+            "https://api.github.com/repos/$repository/actions/workflows/$workflow/dispatches")"; then
+            echo "::error::release-attach: starting $workflow on $branch in $repository failed; GitHub said: $(cat "$reply" 2>/dev/null); $after.  A 403 or 404 can mean the App is not installed on $repository or lacks actions: write" >&2
+            return 1
+          fi
+          # return_run_details asks for a 200 naming the run; a 204 without it is still a start.
+          run_url="$(jq -r '.html_url // empty' "$reply" 2>/dev/null || true)"
+          if [ -n "$run_url" ]; then
+            echo "release-attach: started $workflow on $branch in $repository: $run_url"
+          else
+            echo "release-attach: GitHub accepted the start of $workflow on $branch in $repository (HTTP $status) without naming the run; see its Actions tab"
+          fi
+        }
+        # Checked by the attach step: as many workflows as repositories, in the same order.
+        read -ra repositories -d '' <<<"$DISPATCH_REPOSITORY" || true
+        read -ra workflows -d '' <<<"$DISPATCH_WORKFLOW" || true
+        failed=0
+        for i in "${!repositories[@]}"; do
+          start "${repositories[$i]}" "${workflows[$i]}" || failed=1
+        done
+        exit "$failed"
 
     # Whether the dispatch worked or not, the token is no use after it.  A revocation that fails
     # is warned about, not failed on, since the token expires within the hour anyway.
