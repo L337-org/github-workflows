@@ -169,7 +169,8 @@ publishes one at its next scheduled run, and GitHub runs schedules late or not a
 
 - **One workflow for each repository**, in the same order, each list separated by any whitespace.
   The repositories must share an owner, since one token is minted for them all, and each may be
-  named once; both are compared ignoring case, as GitHub does.  A mismatch fails before anything is attached.
+  named once; both are compared ignoring case, as GitHub does.  A mismatch fails before
+  anything is attached.
 
 - **The credential must not be able to publish.**  Each run mints a token from the App's key
   for the targets alone and `actions: write` alone, uses it, and revokes it.  That token cannot
