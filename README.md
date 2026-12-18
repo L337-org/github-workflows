@@ -155,20 +155,24 @@ jobs:
 
 A package repository that pulls releases, such as `L337-org/apt` or `L337-org/dnf`,
 publishes one at its next scheduled run, and GitHub runs schedules late or not at all under load.
-`release-attach` can start the puller's workflow itself once the files are attached and checked:
+`release-attach` can start each puller's workflow itself once the files are attached and checked:
 
 ```yaml
       - uses: L337-org/github-workflows/actions/release-attach@v2
         with:
           files: dist/*.deb
-          dispatch-repository: L337-org/apt
-          dispatch-workflow: aggregate.yaml
+          dispatch-repository: L337-org/apt L337-org/homebrew-tap
+          dispatch-workflow: aggregate.yaml publish.yaml
           dispatch-app-id: ${{ secrets.PUBLISH_ARTEFACT_APP_ID }}
           dispatch-private-key: ${{ secrets.PUBLISH_ARTEFACT_PRIVATE_KEY }}
 ```
 
+- **One workflow for each repository**, in the same order, each list separated by any whitespace.
+  The repositories must share an owner, since one token is minted for them all, and each may be
+  named once.  A mismatch fails before anything is attached.
+
 - **The credential must not be able to publish.**  Each run mints a token from the App's key
-  for the target alone and `actions: write` alone, uses it, and revokes it.  That token cannot
+  for the targets alone and `actions: write` alone, uses it, and revokes it.  That token cannot
   push, but it can start, cancel or disable the target's workflows, delete their runs, re-run a
   past run, and dispatch a workflow at any branch or tag with any inputs it declares.  The key
   itself can do that to every repository the App is installed on, so one leaked from any project
@@ -194,8 +198,8 @@ publishes one at its next scheduled run, and GitHub runs schedules late or not a
 - **On the target's default branch**, read from GitHub rather than assumed.  The workflow needs
   a `workflow_dispatch` trigger.  The step asks GitHub to name the run it started, and logs its
   link.
-- **A failed start fails the run, after the files are attached.**  The error carries GitHub's
-  answer.  The remedy is starting the workflow by hand.  Re-running the job tries again too,
+- **A failed start fails the run, after the files are attached.**  Every target is still tried,
+  so one refusal does not hold the others back.  The error carries GitHub's answer.  The remedy is starting the workflow by hand.  Re-running the job tries again too,
   but a job that also builds builds again, and a build that is not byte-for-byte reproducible
   replaces the attached files.
 - **Adding a repository** takes the App's ID and key as secrets it can read, and the inputs
