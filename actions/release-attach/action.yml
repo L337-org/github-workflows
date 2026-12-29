@@ -270,7 +270,7 @@ runs:
     - name: Mint a token that can start the workflow in each dispatch repository
       id: dispatch-token
       if: inputs.dispatch-repository != ''
-      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
       with:
         # client-id takes the numeric App ID too: the action passes either to GitHub as the
         # App's identifier, and only the app-id input is deprecated.
